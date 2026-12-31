@@ -48309,6 +48309,9 @@ tomyegg
 tomyegga
 tomyeggb
 
+@source:tvgames/generalplus_gpl16250_furby_connect.cpp
+furby_connect
+
 @source:tvgames/generalplus_gpl16250_mobigo.cpp
 mobigo
 mobigof
