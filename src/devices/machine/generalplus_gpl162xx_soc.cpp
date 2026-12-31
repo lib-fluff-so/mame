@@ -58,6 +58,8 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_cs_callback(*this, DEVICE_SELF, FUNC(generalplus_gpl162xx_base_device::default_cs_callback)),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f" }),
 	m_scheduler(*this, "scheduler"),
+	m_wdog_timer(*this, "wdog_timer"),
+	m_wdog_reset_timer(*this, "wdog_reset_timer"),
 	m_gpl_dma(*this, "gpl_dma"),
 	m_gpl_timebase(*this, "gpl_timebase"),
 	m_disable_timebase_interrupts(false),
@@ -189,9 +191,140 @@ void generalplus_gpl162xx_base_device::clk_ctrl0_w(u16 data)
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::clk_ctrl0 %04x\n", machine().describe_context(), data);
 }
 
+u16 generalplus_gpl162xx_base_device::watchdog_flags_r()
+{
+	return m_wdog_flags;
+}
+
+void generalplus_gpl162xx_base_device::watchdog_flags_w(u16 data)
+{
+	m_wdog_flags &= ~(data & 0x001d);
+}
+
+u16 generalplus_gpl162xx_base_device::watchdog_ctrl_r()
+{
+	return m_wdog_ctrl;
+}
+
+double generalplus_gpl162xx_base_device::watchdog_period() const
+{
+	switch (m_wdog_ctrl & 7)
+	{
+	case 0: return 2.0;
+	case 1: return 1.0;
+	case 2: return 0.5;
+	case 3: return 0.25;
+	case 4:
+	case 6: return 0.125;
+	default: return 62.5;
+	}
+}
+
+void generalplus_gpl162xx_base_device::watchdog_sync()
+{
+	if (!(m_wdog_ctrl & 0x8000) || m_wdog_last_update.is_never())
+		return;
+	const attotime now = machine().time();
+	if (now > m_wdog_last_update)
+	{
+		m_wdog_count += (now - m_wdog_last_update).as_double();
+		m_wdog_last_update = now;
+	}
+}
+
+void generalplus_gpl162xx_base_device::watchdog_schedule()
+{
+	if (!m_wdog_timer)
+		return;
+	if (!(m_wdog_ctrl & 0x8000))
+	{
+		m_wdog_timer->adjust(attotime::never);
+		return;
+	}
+	double remaining = watchdog_period() - m_wdog_count;
+	if (remaining < 0.000001)
+		remaining = 0.000001;
+	m_wdog_timer->adjust(attotime::from_double(remaining));
+}
+
+void generalplus_gpl162xx_base_device::schedule_watchdog_reset()
+{
+	if (!m_wdog_reset_timer || !m_wdog_pending)
+		return;
+	m_wdog_reset_kind = m_wdog_pending;
+	m_wdog_pending = 0;
+	m_wdog_reset_timer->adjust(attotime::zero);
+}
+
 void generalplus_gpl162xx_base_device::watchdog_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::watchdog_ctrl_w %04x\n", machine().describe_context(), data);
+	watchdog_sync();
+	if (m_wdog_ctrl & 0x8000)
+	{
+		// Once enabled the watchdog cannot be disabled; only the timeout select changes.
+		m_wdog_ctrl = (m_wdog_ctrl & 0xc000) | (data & 0x0007);
+		watchdog_schedule();
+	}
+	else
+	{
+		m_wdog_ctrl = data & 0xc007;
+		m_wdog_count = 0.0;
+		m_wdog_last_update = (m_wdog_ctrl & 0x8000) ? machine().time() : attotime::never;
+		watchdog_schedule();
+	}
+}
+
+u16 generalplus_gpl162xx_base_device::watchdog_clear_r()
+{
+	return 0x0000;
+}
+
+void generalplus_gpl162xx_base_device::watchdog_clear_w(u16 data)
+{
+	watchdog_sync();
+	if (!(m_wdog_ctrl & 0x8000))
+		return;
+	if ((data & 0xf00f) == 0xa005)
+	{
+		m_wdog_count = 0.0;
+		m_wdog_last_update = machine().time();
+		watchdog_schedule();
+	}
+	else
+	{
+		m_wdog_flags |= 0x0008;
+		m_wdog_pending = 1;
+		schedule_watchdog_reset();
+	}
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::watchdog_timeout_tick)
+{
+	if (!(m_wdog_ctrl & 0x8000))
+		return;
+	m_wdog_count = 0.0;
+	m_wdog_last_update = machine().time();
+	m_wdog_flags |= 0x0010;
+	m_wdog_pending = (m_wdog_ctrl & 0x4000) ? 1 : 2;
+	schedule_watchdog_reset();
+	watchdog_schedule();
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::watchdog_reset_tick)
+{
+	const int kind = m_wdog_reset_kind;
+	m_wdog_reset_kind = 0;
+	if (kind == 1)
+	{
+		// CPU-only reset: peripherals, GPIO registers and external drive state stay.
+		unsp_20_device::device_reset();
+		update_interrupts(1);
+	}
+	else if (kind == 2)
+	{
+		machine().schedule_soft_reset();
+	}
 }
 
 void generalplus_gpl162xx_base_device::waitmode_enter_780c_w(u16 data)
@@ -605,6 +738,10 @@ u16 generalplus_gpl162xx_base_device::int_status2_r()
 	if (m_gpl_timebase->timebase_irq_flag<2>())
 		ret |= 0x0400;
 
+	for (int t = 0; t < 4; t++)
+		if (m_timer_ctrl[t] & 0x8000)
+			ret |= 0x1000 << t;
+
 	return ret;
 }
 
@@ -651,18 +788,21 @@ void generalplus_gpl162xx_base_device::int_priority_1_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::int_priority_1_w %04x\n", machine().describe_context(), data);
 	m_int_priority_1 = data;
+	update_interrupts(1);
 }
 
 void generalplus_gpl162xx_base_device::int_priority_2_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::int_priority_2_w %04x\n", machine().describe_context(), data);
 	m_int_priority_2 = data;
+	update_interrupts(1);
 }
 
 void generalplus_gpl162xx_base_device::int_priority_3_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::int_priority_3_w %04x\n", machine().describe_context(), data);
 	m_int_priority_3 = data;
+	update_interrupts(1);
 }
 
 void generalplus_gpl162xx_base_device::mint_ctrl_w(u16 data)
@@ -729,14 +869,97 @@ void generalplus_gpl162xx_base_device::update_interrupts(int state)
 	{
 		set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
 	}
+
+	// Timers A-D: IF & IE request; P_INT_Priority2 bit 12+t routes to FIQ instead of IRQ4.
+	bool timer_irq4 = false;
+	bool timer_fiq = false;
+	for (int t = 0; t < 4; t++)
+	{
+		if ((m_timer_ctrl[t] & 0xc000) == 0xc000)
+		{
+			if (m_int_priority_2 & (1 << (12 + t)))
+				timer_fiq = true;
+			else
+				timer_irq4 = true;
+		}
+	}
+	set_state_unsynced(UNSP_IRQ4_LINE, timer_irq4 ? ASSERT_LINE : CLEAR_LINE);
+	set_state_unsynced(UNSP_FIQ_LINE, timer_fiq ? ASSERT_LINE : CLEAR_LINE);
 }
 
 
 // programmable timers
 
+void generalplus_gpl162xx_base_device::timer_tick(int timer)
+{
+	if (!(m_timer_ctrl[timer] & 0x2000))
+		return;
+	m_timer_ctrl[timer] |= 0x8000; // IF
+	m_timer_reload[timer] = m_timer_preload[timer];
+	update_interrupts(1);
+	timer_reschedule(timer);
+	// Timer(X-1) may be clocked by this timer's overflow.
+	if (timer > 0)
+	{
+		const u16 pc = m_timer_ctrl[timer - 1];
+		if ((pc & 0x2000) && (pc & 0x000f) == 0x0006 && ((pc >> 4) & 7) == 6 && m_timer_ccp_ctrl[timer - 1] == 0)
+			timer_tick(timer - 1);
+	}
+}
+
 template<int Timer>
 TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::timer_cb)
 {
+	timer_tick(Timer);
+}
+
+u32 generalplus_gpl162xx_base_device::timer_source_hz(int timer) const
+{
+	const u16 ctrl = m_timer_ctrl[timer];
+	if (!(ctrl & 0x2000))
+		return 0;
+	if (timer != 3 && (m_timer_ccp_ctrl[timer] >> 14))
+		return 0; // CCP modes are not modelled
+	const u32 sys = (m_clock_ctrl & 0x8000) ? 48000000u : 12000000u;
+	const unsigned a = ctrl & 0x000f;
+	const unsigned b = (ctrl >> 4) & 7;
+	if (b == 6) // group B = logic 1: source A
+	{
+		switch (a)
+		{
+		case 0x0: return sys / 2;
+		case 0x1: return sys / 256;
+		case 0x2: return 32768;
+		case 0x3: return 8192;
+		case 0x4: return 4096;
+		default: return 0;
+		}
+	}
+	if (a == 5) // group A = logic 1: source B
+	{
+		switch (b)
+		{
+		case 0: return 2048;
+		case 1: return 1024;
+		case 2: return 256;
+		default: return 0;
+		}
+	}
+	return 0;
+}
+
+void generalplus_gpl162xx_base_device::timer_reschedule(int timer)
+{
+	const u32 hz = timer_source_hz(timer);
+	m_timer_src_hz[timer] = hz;
+	if (!hz)
+	{
+		m_timer[timer]->adjust(attotime::never);
+		return;
+	}
+	const u32 ticks = 0x10000u - m_timer_reload[timer];
+	const attotime period = attotime::from_double(double(ticks) / double(hz));
+	m_timer[timer]->adjust(period);
 }
 
 // P_Timer*_Ctrl
@@ -765,11 +988,6 @@ template<int Timer>
 u16 generalplus_gpl162xx_base_device::timer_ctrl_r()
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::timer%c_ctrl_r\n", machine().describe_context(), 'a' + Timer);
-
-	// TODO: hack to maintain old behavior until timers are implemented
-	if (Timer > 1)
-		return machine().rand();
-
 	return m_timer_ctrl[Timer];
 }
 
@@ -777,7 +995,26 @@ template<int Timer>
 void generalplus_gpl162xx_base_device::timer_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::timer%c_ctrl_w %04x\n", machine().describe_context(), 'a' + Timer, data);
-	m_timer_ctrl[Timer] = data;
+	const bool was_en = m_timer_ctrl[Timer] & 0x2000;
+	u16 nc = u16((m_timer_ctrl[Timer] & 0x8000) | (data & 0x7f7f));
+	if (data & 0x8000)
+		nc &= ~0x8000; // IF: write 1 to clear
+	m_timer_ctrl[Timer] = nc;
+	if (!was_en && (nc & 0x2000))
+	{
+		m_timer_reload[Timer] = m_timer_preload[Timer];
+		timer_reschedule(Timer);
+	}
+	else if (!(nc & 0x2000))
+	{
+		m_timer[Timer]->adjust(attotime::never);
+		m_timer_src_hz[Timer] = 0;
+	}
+	else
+	{
+		timer_reschedule(Timer);
+	}
+	update_interrupts(1);
 }
 
 // P_Timer*_Preload
@@ -796,6 +1033,8 @@ void generalplus_gpl162xx_base_device::timer_preload_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::timer%c_preload_w %04x\n", machine().describe_context(), 'a' + Timer, data);
 	m_timer_preload[Timer] = data;
+	if (!(m_timer_ctrl[Timer] & 0x2000))
+		m_timer_reload[Timer] = data;
 }
 
 // P_Timer*_Upcount
@@ -806,7 +1045,11 @@ template<int Timer>
 u16 generalplus_gpl162xx_base_device::timer_upcount_r()
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::timer%c_upcount_r\n", machine().describe_context(), 'a' + Timer);
-	return machine().rand();
+	if (!(m_timer_ctrl[Timer] & 0x2000) || !m_timer_src_hz[Timer])
+		return m_timer_reload[Timer];
+	const double elapsed = m_timer[Timer]->elapsed().as_double();
+	const u64 ticks = u64(elapsed * double(m_timer_src_hz[Timer]));
+	return u16(m_timer_reload[Timer] + ticks);
 }
 
 
@@ -2262,11 +2505,12 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	map(0x007803, 0x007803).rw(FUNC(generalplus_gpl162xx_base_device::sys_ctrl_r), FUNC(generalplus_gpl162xx_base_device::sys_ctrl_w));
 	map(0x007804, 0x007804).rw(FUNC(generalplus_gpl162xx_base_device::clk_ctrl0_r), FUNC(generalplus_gpl162xx_base_device::clk_ctrl0_w));
 
+	map(0x007806, 0x007806).rw(FUNC(generalplus_gpl162xx_base_device::watchdog_flags_r), FUNC(generalplus_gpl162xx_base_device::watchdog_flags_w));
 	map(0x007807, 0x007807).w(FUNC(generalplus_gpl162xx_base_device::clock_ctrl_w));
 	// 7808
 
-	map(0x00780a, 0x00780a).w(FUNC(generalplus_gpl162xx_base_device::watchdog_ctrl_w));
-	map(0x00780b, 0x00780b).nopw(); // watchdog clear
+	map(0x00780a, 0x00780a).rw(FUNC(generalplus_gpl162xx_base_device::watchdog_ctrl_r), FUNC(generalplus_gpl162xx_base_device::watchdog_ctrl_w));
+	map(0x00780b, 0x00780b).rw(FUNC(generalplus_gpl162xx_base_device::watchdog_clear_r), FUNC(generalplus_gpl162xx_base_device::watchdog_clear_w));
 	map(0x00780c, 0x00780c).w(FUNC(generalplus_gpl162xx_base_device::waitmode_enter_780c_w));
 
 	map(0x00780f, 0x00780f).r(FUNC(generalplus_gpl162xx_base_device::power_state_r));
@@ -2700,6 +2944,14 @@ void generalplus_gpl162xx_base_device::device_start()
 	save_item(NAME(m_timer_preload));
 	save_item(NAME(m_timer_ccp_ctrl));
 	save_item(NAME(m_timer_cc_reg));
+	save_item(NAME(m_timer_reload));
+	save_item(NAME(m_timer_src_hz));
+	save_item(NAME(m_wdog_ctrl));
+	save_item(NAME(m_wdog_flags));
+	save_item(NAME(m_wdog_count));
+	save_item(NAME(m_wdog_last_update));
+	save_item(NAME(m_wdog_pending));
+	save_item(NAME(m_wdog_reset_kind));
 	save_item(NAME(m_nand_dma_ctrl));
 	save_item(NAME(m_nand_addr_pending));
 	save_item(NAME(m_nand_ctrl));
@@ -2769,6 +3021,9 @@ void generalplus_gpl162xx_base_device::device_reset()
 	{
 		m_timer_ctrl[i] = 0x0000;
 		m_timer_preload[i] = 0x0000;
+		m_timer_reload[i] = 0x0000;
+		m_timer_src_hz[i] = 0;
+		m_timer[i]->adjust(attotime::never);
 	}
 
 	for (int i = 0; i < 3; i++)
@@ -2794,6 +3049,14 @@ void generalplus_gpl162xx_base_device::device_reset()
 	m_spi_rx_status = 0x0000;
 	m_spi_misc = 0x0000;
 	m_spi_rx_fifo.clear();
+
+	m_wdog_ctrl = 0;
+	m_wdog_count = 0.0;
+	m_wdog_last_update = attotime::never;
+	m_wdog_pending = 0;
+	m_wdog_reset_kind = 0;
+	m_wdog_timer->adjust(attotime::never);
+	m_wdog_reset_timer->adjust(attotime::never);
 
 	m_spg_video->reset();
 }
@@ -2926,6 +3189,8 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	TIMER(config, m_timer[5]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<5>));
 
 	TIMER(config, m_scheduler).configure_generic(FUNC(generalplus_gpl162xx_base_device::scheduler_cb));
+	TIMER(config, m_wdog_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::watchdog_timeout_tick));
+	TIMER(config, m_wdog_reset_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::watchdog_reset_tick));
 }
 
 void generalplus_gpl16240va_device::device_add_mconfig(machine_config &config)
