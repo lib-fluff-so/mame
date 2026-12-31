@@ -56,6 +56,8 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_cs_space(*this, finder_base::DUMMY_TAG, -1),
 	m_csbase(0x20000),
 	m_cs_callback(*this, DEVICE_SELF, FUNC(generalplus_gpl162xx_base_device::default_cs_callback)),
+	m_gpio_change_cb(*this),
+	m_gpio_pin_model(false),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f" }),
 	m_scheduler(*this, "scheduler"),
 	m_wdog_timer(*this, "wdog_timer"),
@@ -413,50 +415,117 @@ void generalplus_gpl162xx_base_device::mcs0_page_w(u16 data) { LOGMASKED(LOG_GPL
 
 // Port A
 
+u16 generalplus_gpl162xx_base_device::gpio_pins(unsigned port) const
+{
+	if (port >= 5)
+		return 0;
+	const u16 dir = m_gpio_dir[port], attr = m_gpio_attr[port], buf = m_gpio_buf[port];
+	const u16 out = u16((attr & buf) | (~attr & ~buf));
+	const u16 pulled = u16(~dir & ~attr);
+	u16 in = u16(pulled & buf);
+	in = u16((in & ~m_gpio_ext_mask[port]) | (m_gpio_ext_level[port] & m_gpio_ext_mask[port]));
+	return u16((out & dir) | (in & ~dir));
+}
+
+void generalplus_gpl162xx_base_device::gpio_drive_input(unsigned port, u16 mask, u16 level)
+{
+	if (port >= 5)
+		return;
+	const u16 before = gpio_pins(port);
+	const u16 dir_before = m_gpio_dir[port];
+	m_gpio_ext_mask[port] |= mask;
+	m_gpio_ext_level[port] = u16((m_gpio_ext_level[port] & ~mask) | (level & mask));
+	gpio_changed(port, before, dir_before);
+}
+
+void generalplus_gpl162xx_base_device::gpio_release_input(unsigned port, u16 mask)
+{
+	if (port >= 5)
+		return;
+	const u16 before = gpio_pins(port);
+	const u16 dir_before = m_gpio_dir[port];
+	m_gpio_ext_mask[port] &= ~mask;
+	m_gpio_ext_level[port] &= ~mask;
+	gpio_changed(port, before, dir_before);
+}
+
+void generalplus_gpl162xx_base_device::gpio_changed(unsigned port, u16 before, u16 dir_before)
+{
+	const u16 after = gpio_pins(port);
+	if (before != after || dir_before != m_gpio_dir[port])
+		m_gpio_change_cb(port, before, after);
+}
+
 u16 generalplus_gpl162xx_base_device::ioa_data_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_data_r\n", machine().describe_context());
+	if (m_gpio_pin_model)
+		return gpio_pins(0);
 	return m_porta_in();
 }
 
 void generalplus_gpl162xx_base_device::ioa_data_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_data_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(0), dir_before = m_gpio_dir[0];
+		m_gpio_buf[0] = data;
+		gpio_changed(0, before, dir_before);
+	}
 	m_porta_out(data);
 }
 
 u16 generalplus_gpl162xx_base_device::ioa_buffer_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_buffer_r\n", machine().describe_context());
-	return 0x0000;// 0xffff;
+	return m_gpio_pin_model ? m_gpio_buf[0] : 0x0000;// 0xffff;
 }
 
 void generalplus_gpl162xx_base_device::ioa_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_buffer_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(0), dir_before = m_gpio_dir[0];
+		m_gpio_buf[0] = data;
+		gpio_changed(0, before, dir_before);
+	}
 }
 
 u16 generalplus_gpl162xx_base_device::ioa_dir_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_dir_r\n", machine().describe_context());
-	return m_7862_porta_direction;
+	return m_gpio_pin_model ? m_gpio_dir[0] : m_7862_porta_direction;
 }
 
 void generalplus_gpl162xx_base_device::ioa_dir_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_dir_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(0), dir_before = m_gpio_dir[0];
+		m_gpio_dir[0] = data;
+		gpio_changed(0, before, dir_before);
+	}
 	m_7862_porta_direction = data;
 }
 
 u16 generalplus_gpl162xx_base_device::ioa_attrib_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_attrib_r\n", machine().describe_context());
-	return m_7863_porta_attribute;
+	return m_gpio_pin_model ? m_gpio_attr[0] : m_7863_porta_attribute;
 }
 
 void generalplus_gpl162xx_base_device::ioa_attrib_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioa_attrib_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(0), dir_before = m_gpio_dir[0];
+		m_gpio_attr[0] = data;
+		gpio_changed(0, before, dir_before);
+	}
 	m_7863_porta_attribute = data;
 }
 
@@ -465,48 +534,72 @@ void generalplus_gpl162xx_base_device::ioa_attrib_w(u16 data)
 u16 generalplus_gpl162xx_base_device::iob_buffer_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_buffer_r\n", machine().describe_context());
-	return machine().rand();
+	return m_gpio_pin_model ? m_gpio_buf[1] : machine().rand();
 }
 
 void generalplus_gpl162xx_base_device::iob_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_buffer_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(1), dir_before = m_gpio_dir[1];
+		m_gpio_buf[1] = data;
+		gpio_changed(1, before, dir_before);
+	}
 	m_portb_out(data); // buffer writes must update output state too, beijuehh requires it for banking
 }
 
 u16 generalplus_gpl162xx_base_device::iob_data_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_data_r\n", machine().describe_context());
-	return m_portb_in();
+	return m_gpio_pin_model ? gpio_pins(1) : m_portb_in();
 }
 
 void generalplus_gpl162xx_base_device::iob_data_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_data_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(1), dir_before = m_gpio_dir[1];
+		m_gpio_buf[1] = data;
+		gpio_changed(1, before, dir_before);
+	}
 	m_portb_out(data);
 }
 
 u16 generalplus_gpl162xx_base_device::iob_dir_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_dir_r\n", machine().describe_context());
-	return m_786a_portb_direction;
+	return m_gpio_pin_model ? m_gpio_dir[1] : m_786a_portb_direction;
 }
 
 void generalplus_gpl162xx_base_device::iob_dir_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_dir_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(1), dir_before = m_gpio_dir[1];
+		m_gpio_dir[1] = data;
+		gpio_changed(1, before, dir_before);
+	}
 	m_786a_portb_direction = data;
 }
 
 u16 generalplus_gpl162xx_base_device::iob_attrib_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_attrib_r\n", machine().describe_context());
-	return m_786b_portb_attribute;
+	return m_gpio_pin_model ? m_gpio_attr[1] : m_786b_portb_attribute;
 }
 
 void generalplus_gpl162xx_base_device::iob_attrib_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iob_attrib_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(1), dir_before = m_gpio_dir[1];
+		m_gpio_attr[1] = data;
+		gpio_changed(1, before, dir_before);
+	}
 	m_786b_portb_attribute = data;
 }
 
@@ -515,12 +608,18 @@ void generalplus_gpl162xx_base_device::iob_attrib_w(u16 data)
 u16 generalplus_gpl162xx_base_device::ioc_data_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_data_r\n", machine().describe_context());
-	return m_portc_in();
+	return m_gpio_pin_model ? gpio_pins(2) : m_portc_in();
 }
 
 void generalplus_gpl162xx_base_device::ioc_data_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_data_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(2), dir_before = m_gpio_dir[2];
+		m_gpio_buf[2] = data;
+		gpio_changed(2, before, dir_before);
+	}
 	m_ioc_data = data;
 	m_portc_out(data);
 }
@@ -528,35 +627,53 @@ void generalplus_gpl162xx_base_device::ioc_data_w(u16 data)
 u16 generalplus_gpl162xx_base_device::ioc_buffer_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_buffer_r\n", machine().describe_context());
-	return 0xffff;// m_7871;
+	return m_gpio_pin_model ? m_gpio_buf[2] : 0xffff;// m_7871;
 }
 
 void generalplus_gpl162xx_base_device::ioc_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_buffer_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(2), dir_before = m_gpio_dir[2];
+		m_gpio_buf[2] = data;
+		gpio_changed(2, before, dir_before);
+	}
 }
 
 u16 generalplus_gpl162xx_base_device::ioc_dir_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_dir_r\n", machine().describe_context());
-	return m_7872_portc_direction;
+	return m_gpio_pin_model ? m_gpio_dir[2] : m_7872_portc_direction;
 }
 
 void generalplus_gpl162xx_base_device::ioc_dir_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_dir_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(2), dir_before = m_gpio_dir[2];
+		m_gpio_dir[2] = data;
+		gpio_changed(2, before, dir_before);
+	}
 	m_7872_portc_direction = data;
 }
 
 u16 generalplus_gpl162xx_base_device::ioc_attrib_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_attrib_r\n", machine().describe_context());
-	return m_7873_portc_attribute;
+	return m_gpio_pin_model ? m_gpio_attr[2] : m_7873_portc_attribute;
 }
 
 void generalplus_gpl162xx_base_device::ioc_attrib_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioc_attrib_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(2), dir_before = m_gpio_dir[2];
+		m_gpio_attr[2] = data;
+		gpio_changed(2, before, dir_before);
+	}
 	m_7873_portc_attribute = data;
 }
 
@@ -565,49 +682,72 @@ void generalplus_gpl162xx_base_device::ioc_attrib_w(u16 data)
 u16 generalplus_gpl162xx_base_device::iod_data_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_data_r\n", machine().describe_context());
-	return m_portd_in();
+	return m_gpio_pin_model ? gpio_pins(3) : m_portd_in();
 }
 
 void generalplus_gpl162xx_base_device::iod_data_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_data_w %04x\n", machine().describe_context(), data);
-	//m_7878 = data;
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(3), dir_before = m_gpio_dir[3];
+		m_gpio_buf[3] = data;
+		gpio_changed(3, before, dir_before);
+	}
 	m_portd_out(data);
 }
 
 u16 generalplus_gpl162xx_base_device::iod_buffer_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_buffer_r\n", machine().describe_context());
-	return 0xffff;
+	return m_gpio_pin_model ? m_gpio_buf[3] : 0xffff;
 }
 
 void generalplus_gpl162xx_base_device::iod_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_buffer_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(3), dir_before = m_gpio_dir[3];
+		m_gpio_buf[3] = data;
+		gpio_changed(3, before, dir_before);
+	}
 	m_portd_out(data); // buffer writes must update output state too, beijuehh requires it for banking
 }
 
 u16 generalplus_gpl162xx_base_device::iod_dir_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_dir_r\n", machine().describe_context());
-	return m_787a_portd_direction;
+	return m_gpio_pin_model ? m_gpio_dir[3] : m_787a_portd_direction;
 }
 
 void generalplus_gpl162xx_base_device::iod_dir_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_dir_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(3), dir_before = m_gpio_dir[3];
+		m_gpio_dir[3] = data;
+		gpio_changed(3, before, dir_before);
+	}
 	m_787a_portd_direction = data;
 }
 
 u16 generalplus_gpl162xx_base_device::iod_attib_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_attib_r\n", machine().describe_context());
-	return m_787b_portd_attribute;
+	return m_gpio_pin_model ? m_gpio_attr[3] : m_787b_portd_attribute;
 }
 
 void generalplus_gpl162xx_base_device::iod_attib_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_attib_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(3), dir_before = m_gpio_dir[3];
+		m_gpio_attr[3] = data;
+		gpio_changed(3, before, dir_before);
+	}
 	m_787b_portd_attribute = data;
 }
 
@@ -633,39 +773,73 @@ void generalplus_gpl162xx_base_device::iod_mux_w(u16 data)
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::iod_mux_w %04x\n", machine().describe_context(), data);
 }
 
+u16 generalplus_gpl162xx_base_device::ioe_data_r()
+{
+	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioe_data_r\n", machine().describe_context());
+	return m_gpio_pin_model ? gpio_pins(4) : 0x0000;
+}
+
+void generalplus_gpl162xx_base_device::ioe_data_w(u16 data)
+{
+	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioe_data_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(4), dir_before = m_gpio_dir[4];
+		m_gpio_buf[4] = data;
+		gpio_changed(4, before, dir_before);
+	}
+}
+
 u16 generalplus_gpl162xx_base_device::ioe_buffer_r()
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioe_buffer_r\n", machine().describe_context());
-	return 0xffff;
+	return m_gpio_pin_model ? m_gpio_buf[4] : 0xffff;
 }
 
 void generalplus_gpl162xx_base_device::ioe_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_IO, "%s:generalplus_gpl162xx_base_device::ioe_buffer_w %04x\n", machine().describe_context(), data);
-	//m_porte_out(data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(4), dir_before = m_gpio_dir[4];
+		m_gpio_buf[4] = data;
+		gpio_changed(4, before, dir_before);
+	}
 }
 
 u16 generalplus_gpl162xx_base_device::ioe_dir_r()
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::ioe_dir_r\n", machine().describe_context());
-	return m_ioe_dir;
+	return m_gpio_pin_model ? m_gpio_dir[4] : m_ioe_dir;
 }
 
 void generalplus_gpl162xx_base_device::ioe_dir_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::ioe_dir_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(4), dir_before = m_gpio_dir[4];
+		m_gpio_dir[4] = data;
+		gpio_changed(4, before, dir_before);
+	}
 	m_ioe_dir = data;
 }
 
 u16 generalplus_gpl162xx_base_device::ioe_attrib_r()
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::ioe_attrib_r\n", machine().describe_context());
-	return m_ioe_attrib;
+	return m_gpio_pin_model ? m_gpio_attr[4] : m_ioe_attrib;
 }
 
 void generalplus_gpl162xx_base_device::ioe_attrib_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::ioe_attrib_w %04x\n", machine().describe_context(), data);
+	if (m_gpio_pin_model)
+	{
+		const u16 before = gpio_pins(4), dir_before = m_gpio_dir[4];
+		m_gpio_attr[4] = data;
+		gpio_changed(4, before, dir_before);
+	}
 	m_ioe_attrib = data;
 }
 
@@ -2584,7 +2758,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// 787e - P_CS_Drc (CS Port Driving Capability)
 	// 787f - P_CS_Dly (CS Port Delay Adjustment Register)
 
-	// 7880 - P_IOE_DATA
+	map(0x007880, 0x007880).rw(FUNC(generalplus_gpl162xx_base_device::ioe_data_r), FUNC(generalplus_gpl162xx_base_device::ioe_data_w)); // P_IOE_DATA
 	map(0x007881, 0x007881).rw(FUNC(generalplus_gpl162xx_base_device::ioe_buffer_r), FUNC(generalplus_gpl162xx_base_device::ioe_buffer_w));
 	map(0x007882, 0x007882).rw(FUNC(generalplus_gpl162xx_base_device::ioe_dir_r), FUNC(generalplus_gpl162xx_base_device::ioe_dir_w));
 	map(0x007883, 0x007883).rw(FUNC(generalplus_gpl162xx_base_device::ioe_attrib_r), FUNC(generalplus_gpl162xx_base_device::ioe_attrib_w));
@@ -2906,6 +3080,7 @@ void generalplus_gpl162xx_base_device::device_start()
 	unsp_20_device::device_start();
 
 	m_cs_callback.resolve();
+	m_gpio_change_cb.resolve();
 
 	save_item(NAME(m_sys_ctrl));
 	save_item(NAME(m_clock_ctrl));
@@ -2927,6 +3102,11 @@ void generalplus_gpl162xx_base_device::device_start()
 	save_item(NAME(m_7873_portc_attribute));
 	save_item(NAME(m_ioe_dir));
 	save_item(NAME(m_ioe_attrib));
+	save_item(NAME(m_gpio_buf));
+	save_item(NAME(m_gpio_dir));
+	save_item(NAME(m_gpio_attr));
+	save_item(NAME(m_gpio_ext_mask));
+	save_item(NAME(m_gpio_ext_level));
 	save_item(NAME(m_int_status1));
 	save_item(NAME(m_int_priority_1));
 	save_item(NAME(m_int_priority_2));
@@ -2999,6 +3179,15 @@ void generalplus_gpl162xx_base_device::device_reset()
 
 	m_ioe_dir = 0x0000;
 	m_ioe_attrib = 0x0000;
+
+	for (int p = 0; p < 5; p++)
+	{
+		m_gpio_buf[p] = 0x0000;
+		m_gpio_dir[p] = 0x0000;
+		m_gpio_attr[p] = 0x0000;
+		m_gpio_ext_mask[p] = 0x0000;
+		m_gpio_ext_level[p] = 0x0000;
+	}
 
 	m_int_status1 = 0x0000;
 
