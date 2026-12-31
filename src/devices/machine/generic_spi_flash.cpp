@@ -64,6 +64,7 @@ void generic_spi_flash_device::device_reset()
 
 void generic_spi_flash_device::get_command(u8 data)
 {
+	m_spi_latch = 0xff; // MISO is idle high while command/address bytes are clocked
 	if (data == COMMAND_01_WRSR)
 	{
 		LOGMASKED(LOG_SPI, "Set SPI to WRSR, 1 or 2 params required\n");
@@ -120,6 +121,21 @@ void generic_spi_flash_device::get_command(u8 data)
 	{
 		LOGMASKED(LOG_SPI, "Set SPI to SE (Sector Erase)\n");
 		m_spi_state = COMMAND_20_SE;
+	}
+	else if (data == COMMAND_3B_DREAD)
+	{
+		LOGMASKED(LOG_SPI, "Set SPI to DREAD (dual output read)\n");
+		m_spi_state = COMMAND_3B_DREAD;
+	}
+	else if (data == COMMAND_52_BE || data == COMMAND_D8_BE)
+	{
+		LOGMASKED(LOG_SPI, "Set SPI to BE (Block Erase)\n");
+		m_spi_state = (data == COMMAND_52_BE) ? COMMAND_52_BE : COMMAND_D8_BE;
+	}
+	else if (data == COMMAND_60_CE || data == COMMAND_C7_CE)
+	{
+		LOGMASKED(LOG_SPI, "Set SPI to CE (Chip Erase)\n");
+		m_spi_state = (data == COMMAND_60_CE) ? COMMAND_60_CE : COMMAND_C7_CE;
 	}
 	else if (data == COMMAND_31_UNKNOWN)
 	{
@@ -181,7 +197,8 @@ void generic_spi_flash_device::get_command(u8 data)
 	}
 	else
 	{
-		fatalerror("SPI set to unknown/unhandled command %02x\n", data);
+		LOGMASKED(LOG_SPI, "SPI set to unknown/unhandled command %02x (ignored)\n", data);
+		m_spi_state = READY_FOR_COMMAND;
 	}
 
 	m_spi_state_step = 0;
@@ -200,6 +217,7 @@ u8 generic_spi_flash_device::next_bitbang_byte() const
 		return m_spi_state_step ? 0x00 : m_spi_statusreg;
 
 	case COMMAND_0B_FAST_READ:
+	case COMMAND_3B_DREAD:
 		if (m_spi_state_step >= 4 && m_spiptr && m_length)
 			return m_spiptr[m_spi_addr & (m_length - 1)];
 		break;
@@ -384,11 +402,51 @@ void generic_spi_flash_device::process_sector_erase_command(u8 data)
 	case 0x02:
 		m_spi_addr = (m_spi_addr & 0xffff00) | (data); m_spi_state_step++;
 		LOGMASKED(LOG_SPI, "SPI set to Erase Sector with address %08x\n", m_spi_addr);
+		if ((m_spi_statusreg & 0x02) && m_spiptr && m_length)
+		{
+			const u32 base = m_spi_addr & ~u32(0xfff) & (m_length - 1);
+			std::fill_n(m_spiptr + base, std::min<size_t>(0x1000, m_length - base), 0xff);
+			m_spi_statusreg &= ~0x02;
+		}
 		break;
 	default:
 		LOGMASKED(LOG_SPI, "unexpected byte %02x when writing sector erase address\n", data);
 		break;
 	}
+}
+
+void generic_spi_flash_device::process_block_erase_command(u8 data)
+{
+	switch (m_spi_state_step)
+	{
+	case 0x00:
+		m_spi_addr = (m_spi_addr & 0x00ffff) | (data << 16); m_spi_state_step++;
+		break;
+	case 0x01:
+		m_spi_addr = (m_spi_addr & 0xff00ff) | (data << 8); m_spi_state_step++;
+		break;
+	case 0x02:
+		m_spi_addr = (m_spi_addr & 0xffff00) | (data); m_spi_state_step++;
+		LOGMASKED(LOG_SPI, "SPI set to Erase Block with address %08x\n", m_spi_addr);
+		if ((m_spi_statusreg & 0x02) && m_spiptr && m_length)
+		{
+			const u32 base = m_spi_addr & ~u32(0xffff) & (m_length - 1);
+			std::fill_n(m_spiptr + base, std::min<size_t>(0x10000, m_length - base), 0xff);
+			m_spi_statusreg &= ~0x02;
+		}
+		break;
+	default:
+		LOGMASKED(LOG_SPI, "unexpected byte %02x when writing block erase address\n", data);
+		break;
+	}
+}
+
+void generic_spi_flash_device::process_chip_erase_command(u8 data)
+{
+	if (m_spiptr && m_length)
+		std::fill_n(m_spiptr, m_length, 0xff);
+	m_spi_statusreg &= ~0x02;
+	m_spi_state = READY_FOR_COMMAND;
 }
 
 void generic_spi_flash_device::process_status_write_command(u8 data)
@@ -500,7 +558,7 @@ void generic_spi_flash_device::process_status_rdid_command(u8 data)
 
 	case 0x02:
 		m_spi_latch = m_idbytes[2];
-		//m_spi_state = READY_FOR_COMMAND; // loops on reading the ID?
+		m_spi_state_step = 0; // RDID repeats the three ID bytes while clocked
 		break;
 	}
 }
@@ -531,6 +589,7 @@ void generic_spi_flash_device::write(u8 data)
 		break;
 
 	case COMMAND_0B_FAST_READ:
+	case COMMAND_3B_DREAD:
 		process_hsread_command(data);
 		break;
 
@@ -543,6 +602,16 @@ void generic_spi_flash_device::write(u8 data)
 
 	case COMMAND_20_SE:
 		process_sector_erase_command(data);
+		break;
+
+	case COMMAND_52_BE:
+	case COMMAND_D8_BE:
+		process_block_erase_command(data);
+		break;
+
+	case COMMAND_60_CE:
+	case COMMAND_C7_CE:
+		process_chip_erase_command(data);
 		break;
 
 	case COMMAND_31_UNKNOWN:
