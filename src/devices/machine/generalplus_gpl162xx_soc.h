@@ -44,6 +44,13 @@ public:
 
 	auto nand_data_in() { return m_nand_data_in.bind(); }
 
+	void set_gpio_pin_model(bool enable = true) { m_gpio_pin_model = enable; }
+	template <typename... T> void set_gpio_change_callback(T &&... args) { m_gpio_change_cb.set(std::forward<T>(args)...); }
+	u16 gpio_pins(unsigned port) const;
+	u16 gpio_dir(unsigned port) const { return port < 5 ? m_gpio_dir[port] : 0; }
+	void gpio_drive_input(unsigned port, u16 mask, u16 level);
+	void gpio_release_input(unsigned port, u16 mask);
+
 	auto spi_out() { return m_spi_out.bind(); }
 	auto spi_reset() { return m_spi_reset.bind(); }
 
@@ -76,6 +83,7 @@ public:
 
 protected:
 	using cs_callback_delegate = device_delegate<void (u16, u16, u16, u16, u16)>;
+	using gpio_change_delegate = device_delegate<void (unsigned, u16, u16)>;
 
 	generalplus_gpl162xx_base_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, address_map_constructor internal);
 
@@ -229,12 +237,15 @@ private:
 	u16 iod_mux_r();
 	void iod_mux_w(u16 data);
 
+	u16 ioe_data_r();
+	void ioe_data_w(u16 data);
 	u16 ioe_buffer_r();
 	void ioe_buffer_w(u16 data);
 	u16 ioe_dir_r();
 	void ioe_dir_w(u16 data);
 	u16 ioe_attrib_r();
 	void ioe_attrib_w(u16 data);
+	void gpio_changed(unsigned port, u16 before, u16 dir_before);
 
 	void int_status1_w(u16 data);
 	void int_status2_w(u16 data);
@@ -407,6 +418,13 @@ private:
 	std::deque<u8> m_spi_rx_fifo;
 
 	cs_callback_delegate m_cs_callback;
+	gpio_change_delegate m_gpio_change_cb;
+	bool m_gpio_pin_model;
+	u16 m_gpio_buf[5] = {};
+	u16 m_gpio_dir[5] = {};
+	u16 m_gpio_attr[5] = {};
+	u16 m_gpio_ext_mask[5] = {};
+	u16 m_gpio_ext_level[5] = {};
 
 	required_device_array<timer_device, 6> m_timer;
 	required_device<timer_device> m_scheduler;
