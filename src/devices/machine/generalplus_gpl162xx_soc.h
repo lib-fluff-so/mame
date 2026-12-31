@@ -156,6 +156,7 @@ private:
 	u16 sys_ctrl_r();
 	void sys_ctrl_w(u16 data);
 
+	u16 clock_ctrl_r();
 	void clock_ctrl_w(u16 data);
 
 	u16 clk_ctrl0_r();
@@ -167,6 +168,7 @@ private:
 	void membankswitch_7810_w(u16 data);
 
 	void unkarea_7816_w(u16 data);
+	u16 pllchange_r();
 	void pllchange_w(u16 data);
 
 	u16 pllclkwait_r();
@@ -189,6 +191,7 @@ private:
 	u16 cache_ctrl_r();
 	void cache_ctrl_w(u16 data);
 
+	u16 chipselect_csx_memory_device_control_r(offs_t offset);
 	void chipselect_csx_memory_device_control_w(offs_t offset, u16 data);
 
 	void mcs0_page_w(u16 data);
@@ -357,6 +360,10 @@ private:
 	u16 m_pllchange;
 	u16 m_cache_ctrl;
 	u16 m_782x[5];
+
+	// size fields that were last handed to the CS callback (0xffff = not installed yet)
+	u16 m_782x_size[5];
+
 	u16 m_782d;
 	u16 m_7835;
 
