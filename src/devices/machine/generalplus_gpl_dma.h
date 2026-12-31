@@ -13,6 +13,7 @@ public:
 	auto space_read_callback() { return m_space_read_cb.bind(); }
 	auto space_write_callback() { return m_space_write_cb.bind(); }
 	auto dma_complete_callback() { return m_dma_complete_cb.bind(); }
+	auto dma_request_callback() { return m_dma_request_cb.bind(); }
 
 	u16 system_dma_status_r();
 	void system_dma_status_w(u16 data);
@@ -31,22 +32,47 @@ public:
 	u16 system_dma_params_channel3_r(offs_t offset);
 	void system_dma_params_channel3_w(offs_t offset, u16 data);
 
+	bool external_active() const { return m_ext_active != 0; }
+	void service();
+
 protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
-	void trigger_systemm_dma(int channel);
-
 private:
+	struct xfer_state
+	{
+		u32 src = 0, tar = 0, count = 0;
+		unsigned src_half = 0, tar_half = 0, pending = 0;
+		u16 pack = 0, word = 0;
+		bool have_word = false;
+	};
+
+	void start_channel(unsigned ch);
+	void transfer_unit(unsigned ch);
+	void finish_channel(unsigned ch);
+	void run_channel(unsigned ch);
+	u32 channel_addr(unsigned ch, int lo, int hi) const
+	{
+		return (u32(m_params[ch][hi] & 0x3ff) << 16) | m_params[ch][lo];
+	}
+	void set_channel_addr(unsigned ch, int lo, int hi, u32 a)
+	{
+		m_params[ch][lo] = u16(a);
+		m_params[ch][hi] = u16((a >> 16) & 0x3ff);
+	}
 
 	u16 m_system_dma_memtype;
-	u16 m_dma_params[8][4];
-	u8 m_dma_latched[4];
+	u16 m_params[4][8];
 	u16 m_dma_status;
+	unsigned m_ext_active;
+	bool m_in_service;
+	xfer_state m_xfer[4];
 
 	devcb_read16 m_space_read_cb;
 	devcb_write16 m_space_write_cb;
 	devcb_write_line m_dma_complete_cb;
+	devcb_read8 m_dma_request_cb;
 };
 
 DECLARE_DEVICE_TYPE(GPL_DMA, gpl_dma_device)

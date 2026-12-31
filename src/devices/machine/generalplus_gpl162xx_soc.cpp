@@ -48,6 +48,8 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_nand_address_out(*this),
 	m_nand_data_out(*this),
 	m_nand_data_in(*this, 0),
+	m_spi_out(*this),
+	m_spi_reset(*this),
 	m_space_read_cb(*this, 0),
 	m_space_write_cb(*this),
 	m_dma_complete_cb(*this),
@@ -1054,22 +1056,132 @@ void generalplus_gpl162xx_base_device::rtc_int_ctrl_w(u16 data)
 
 // **************************************** 794x SPI *************************************************
 
-// these are related to the accelerometer values on jak_g500 (8-bit signed) and also the SPI reads for bkrankp
+void generalplus_gpl162xx_base_device::spi_update_rx_flag()
+{
+	const size_t level = ((m_spi_rx_status >> 4) & 7) + 1;
+	const bool cond = m_spi_rx_fifo.size() >= level;
+	if (m_spi_misc & 0x0100) // SMART: flag tracks the condition
+		m_spi_rx_status = cond ? (m_spi_rx_status | 0x8000) : (m_spi_rx_status & ~0x8000);
+	else if (cond)
+		m_spi_rx_status |= 0x8000;
+}
+
+void generalplus_gpl162xx_base_device::recieve_spi_fifo_data(u8 data)
+{
+	if (m_spi_rx_fifo.size() >= 8)
+	{
+		m_spi_rx_status |= 0x0100; // RXFOV
+		if (m_spi_misc & 0x0200) // OVER: overwrite the last entry
+		{
+			if (!m_spi_rx_fifo.empty())
+				m_spi_rx_fifo.back() = data;
+		}
+	}
+	else
+	{
+		m_spi_rx_fifo.push_back(data);
+	}
+	spi_update_rx_flag();
+	m_gpl_dma->service();
+}
+
+u16 generalplus_gpl162xx_base_device::spi_7940_ctrl_r()
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7940_ctrl_r\n", machine().describe_context());
+	return m_spi_ctrl & ~0x0800;
+}
+
+void generalplus_gpl162xx_base_device::spi_7940_ctrl_w(u16 data)
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7940_ctrl_w %04x\n", machine().describe_context(), data);
+	if (data & 0x0800) // SPIRST
+	{
+		m_spi_rx_fifo.clear();
+		m_spi_rx_status &= ~0x8100;
+		m_spi_tx_status &= ~0x8000;
+		m_spi_reset(1);
+	}
+	m_spi_ctrl = data & ~0x0800;
+	m_gpl_dma->service();
+}
+
+u16 generalplus_gpl162xx_base_device::spi_7941_txstatus_r()
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7941_txstatus_r\n", machine().describe_context());
+	return m_spi_tx_status & 0xc0f0; // TX FIFO is always empty (instant transfers)
+}
+
+void generalplus_gpl162xx_base_device::spi_7941_txstatus_w(u16 data)
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7941_txstatus_w %04x\n", machine().describe_context(), data);
+	m_spi_tx_status = u16((m_spi_tx_status & 0x8000 & ~(data & 0x8000)) | (data & 0x40f0));
+	if (m_spi_misc & 0x0100)
+		m_spi_tx_status |= 0x8000;
+}
+
+u16 generalplus_gpl162xx_base_device::spi_7943_rxstatus_r()
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7943_rxstatus_r\n", machine().describe_context());
+	const size_t n = m_spi_rx_fifo.size();
+	u16 s = m_spi_rx_status & 0xc1f0;
+	if (n >= 8)
+		s |= 0x0200; // RXFULL
+	s |= u16(n & 7);
+	return s;
+}
+
+void generalplus_gpl162xx_base_device::spi_7943_rxstatus_w(u16 data)
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7943_rxstatus_w %04x\n", machine().describe_context(), data);
+	m_spi_rx_status = u16((m_spi_rx_status & 0x8100 & ~(data & 0x8100)) | (data & 0x40f0));
+	spi_update_rx_flag();
+}
+
 u16 generalplus_gpl162xx_base_device::spi_7944_rxdata_r()
 {
 	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7944_rxdata_r\n", machine().describe_context());
-	return machine().rand();
+	u16 v = 0;
+	if (!m_spi_rx_fifo.empty())
+	{
+		v = m_spi_rx_fifo.front();
+		m_spi_rx_fifo.pop_front();
+	}
+	spi_update_rx_flag();
+	m_gpl_dma->service();
+	return v;
 }
 
 u16 generalplus_gpl162xx_base_device::spi_7945_misc_control_reg_r()
 {
 	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7945_misc_control_reg_r\n", machine().describe_context());
-	return machine().rand();// &0x0007;
+	u16 s = m_spi_misc & 0x0300;
+	if (m_spi_rx_fifo.size() >= 8)
+		s |= 0x0008; // RFF
+	if (!m_spi_rx_fifo.empty())
+		s |= 0x0004; // RNE
+	s |= 0x0003; // TNF, TFE
+	return s;
+}
+
+void generalplus_gpl162xx_base_device::spi_7945_misc_control_w(u16 data)
+{
+	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7945_misc_control_w %04x\n", machine().describe_context(), data);
+	m_spi_misc = data & 0x0300;
+	spi_update_rx_flag();
 }
 
 void generalplus_gpl162xx_base_device::spi_7942_txdata_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX_SPI, "%s:generalplus_gpl162xx_base_device::spi_7942_txdata_w %04x\n", machine().describe_context(), data);
+	if (!(m_spi_ctrl & 0x8000) || (m_spi_ctrl & 0x0100))
+		return;
+	const u8 mosi = u8(data);
+	m_spi_out(mosi);
+	if (m_spi_ctrl & 0x2000) // loopback
+		recieve_spi_fifo_data(mosi);
+	m_spi_tx_status |= 0x8000;
+	spi_update_rx_flag();
+	m_gpl_dma->service();
 }
 
 // **************************************** 796x unknown *************************************************
@@ -2331,12 +2443,12 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// 794x - SPI
 	// ######################################################################################################################################################################################
 
-	//7940 P_SPI_Ctrl     - SPI Control Register
-	//7941 P_SPI_TXStatus - SPI Transmit Status Register
-	map(0x007942, 0x007942).w(FUNC(generalplus_gpl162xx_base_device::spi_7942_txdata_w)); //7942 P_SPI_TXData   - SPI Transmit FIFO Register
-	//7943 P_SPI_RXStatus - SPI Receive Status Register
-	map(0x007944, 0x007944).r(FUNC(generalplus_gpl162xx_base_device::spi_7944_rxdata_r));           // 7944 P_SPI_RXData - SPI Receive FIFO Register    (jak_s500 accelerometer)   (also the SPI ROM DMA input port for bkrankp?)
-	map(0x007945, 0x007945).r(FUNC(generalplus_gpl162xx_base_device::spi_7945_misc_control_reg_r)); // 7945 P_SPI_Misc   - SPI Misc Control Register    (jak_s500 accelerometer)
+	map(0x007940, 0x007940).rw(FUNC(generalplus_gpl162xx_base_device::spi_7940_ctrl_r), FUNC(generalplus_gpl162xx_base_device::spi_7940_ctrl_w)); // P_SPI_Ctrl
+	map(0x007941, 0x007941).rw(FUNC(generalplus_gpl162xx_base_device::spi_7941_txstatus_r), FUNC(generalplus_gpl162xx_base_device::spi_7941_txstatus_w)); // P_SPI_TXStatus
+	map(0x007942, 0x007942).w(FUNC(generalplus_gpl162xx_base_device::spi_7942_txdata_w)); // P_SPI_TXData
+	map(0x007943, 0x007943).rw(FUNC(generalplus_gpl162xx_base_device::spi_7943_rxstatus_r), FUNC(generalplus_gpl162xx_base_device::spi_7943_rxstatus_w)); // P_SPI_RXStatus
+	map(0x007944, 0x007944).r(FUNC(generalplus_gpl162xx_base_device::spi_7944_rxdata_r)); // P_SPI_RXData
+	map(0x007945, 0x007945).rw(FUNC(generalplus_gpl162xx_base_device::spi_7945_misc_control_reg_r), FUNC(generalplus_gpl162xx_base_device::spi_7945_misc_control_w)); // P_SPI_Misc
 
 	// ######################################################################################################################################################################################
 	// 796x - ADC
@@ -2434,7 +2546,6 @@ void generalplus_gpl162xx_base_device::nand_peripheral_map(address_map &map)
 
 void generalplus_gpl162xx_base_device::spi_peripheral_map(address_map &map)
 {
-	map(0x007943, 0x007943).r(FUNC(generalplus_gpl16250va_device::spi_rxstatus_r));
 }
 
 
@@ -2587,6 +2698,13 @@ void generalplus_gpl162xx_base_device::device_start()
 	save_item(NAME(m_timer_preload));
 	save_item(NAME(m_timer_ccp_ctrl));
 	save_item(NAME(m_timer_cc_reg));
+	save_item(NAME(m_nand_dma_ctrl));
+	save_item(NAME(m_nand_ctrl));
+	save_item(NAME(m_nand_ecc_err));
+	save_item(NAME(m_spi_ctrl));
+	save_item(NAME(m_spi_tx_status));
+	save_item(NAME(m_spi_rx_status));
+	save_item(NAME(m_spi_misc));
 }
 
 void generalplus_gpl162xx_base_device::device_reset()
@@ -2665,6 +2783,12 @@ void generalplus_gpl162xx_base_device::device_reset()
 	m_nand_ecc_lpr_ckl_lb = 0x0000;
 	m_nand_bch_ctrl = 0x0000;
 	m_nand_ecc_ctrl = 0x0000;
+
+	m_spi_ctrl = 0x0000;
+	m_spi_tx_status = 0x0000;
+	m_spi_rx_status = 0x0000;
+	m_spi_misc = 0x0000;
+	m_spi_rx_fifo.clear();
 
 	m_spg_video->reset();
 }
@@ -2754,6 +2878,19 @@ void generalplus_gpl162xx_base_device::dma_complete(int state)
 	m_dma_complete_cb(state);
 }
 
+u8 generalplus_gpl162xx_base_device::dma_request(offs_t source)
+{
+	switch (source)
+	{
+	case 0x9: // SPI TX: room in the RX FIFO
+		return ((m_spi_ctrl & 0x8000) && !(m_spi_ctrl & 0x0100) && m_spi_rx_fifo.size() < 8) ? 1 : 0;
+	case 0xa: // SPI RX: byte waiting
+		return m_spi_rx_fifo.empty() ? 0 : 1;
+	default:
+		return 0;
+	}
+}
+
 void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config)
 {
 	SUNPLUS_GCM394_AUDIO(config, m_spg_audio, DERIVED_CLOCK(1, 1));
@@ -2766,6 +2903,7 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	m_gpl_dma->space_read_callback().set(FUNC(generalplus_gpl162xx_base_device::read_space));
 	m_gpl_dma->space_write_callback().set(FUNC(generalplus_gpl162xx_base_device::write_space));
 	m_gpl_dma->dma_complete_callback().set(FUNC(generalplus_gpl162xx_base_device::dma_complete));
+	m_gpl_dma->dma_request_callback().set(FUNC(generalplus_gpl162xx_base_device::dma_request));
 
 	GPL_TIMEBASE(config, m_gpl_timebase);
 	m_gpl_timebase->updateirqs_callback().set(FUNC(generalplus_gpl162xx_base_device::update_interrupts));
@@ -2972,11 +3110,6 @@ u16 generalplus_gpl162xx_base_device::nand_ecc_err0_lb_r()
 u16 generalplus_gpl162xx_base_device::nand_ecc_err1_lb_r()
 {
 	return 0x0000;
-}
-
-u16 generalplus_gpl162xx_base_device::spi_rxstatus_r()
-{
-	return 0x0007;
 }
 
 u16 generalplus_gpl162xx_base_device::efuse2_r()
