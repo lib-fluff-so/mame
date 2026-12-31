@@ -377,6 +377,11 @@ void generalplus_gpl951xx_device::device_start()
 {
 	unsp_20_device::device_start();
 
+	// Keep the driver-defined screen geometry; the video device reset would
+	// otherwise force the default 320x240 visible area over cropped panels.
+	m_spg_video->set_fixed_screen_area();
+	m_spg_video->set_disallow_resolution_control();
+
 	save_item(NAME(m_byteswap));
 	save_item(NAME(m_timer_ctrl));
 	save_item(NAME(m_timer_preload));

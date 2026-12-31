@@ -73,6 +73,7 @@ public:
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect) { return m_spg_video->screen_update(screen, bitmap, cliprect); }
 
 	void set_tft_panel_mode(bool enable = true) { m_tft_panel_mode_cfg = enable; }
+	void set_fixed_screen_area(bool fixed = true) { m_fixed_screen_area_cfg = fixed; }
 	template <typename... T> void set_tft_panel_write_callback(T &&... args) { m_tft_panel_write_cb.set(std::forward<T>(args)...); }
 	u16 tft_show_x() { return m_spg_video->tft_show_x_r(); }
 	u16 tft_show_y() { return m_spg_video->tft_show_y_r(); }
@@ -502,6 +503,7 @@ private:
 	// config/hacks
 	bool m_disable_timebase_interrupts;
 	bool m_tft_panel_mode_cfg;
+	bool m_fixed_screen_area_cfg;
 	tft_panel_write_delegate m_tft_panel_write_cb;
 	// config registers (external pins)
 	int m_boot_mode; // 2 pins determine boot mode, likely only read at power-on

@@ -73,6 +73,7 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_gpl_timebase(*this, "gpl_timebase"),
 	m_disable_timebase_interrupts(false),
 	m_tft_panel_mode_cfg(false),
+	m_fixed_screen_area_cfg(false),
 	m_tft_panel_write_cb(*this),
 	m_boot_mode(0)
 {
@@ -3416,6 +3417,8 @@ void generalplus_gpl162xx_base_device::device_start()
 
 	if (m_tft_panel_mode_cfg)
 		m_spg_video->set_tft_panel_mode();
+	if (m_fixed_screen_area_cfg)
+		m_spg_video->set_fixed_screen_area();
 
 	save_item(NAME(m_sys_ctrl));
 	save_item(NAME(m_clock_ctrl));

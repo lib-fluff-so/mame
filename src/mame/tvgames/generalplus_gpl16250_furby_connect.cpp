@@ -241,6 +241,7 @@ void furby_connect_state::furby_connect(machine_config &config)
 	m_maincpu->spi_out().set(FUNC(furby_connect_state::spi_out));
 	m_maincpu->spi_reset().set(FUNC(furby_connect_state::spi_reset));
 	m_maincpu->set_tft_panel_mode(true);
+	m_maincpu->set_fixed_screen_area();
 	m_maincpu->set_tft_panel_write_callback(FUNC(furby_connect_state::tft_panel_write));
 
 	SCREEN(config, m_screen).set_lcd();

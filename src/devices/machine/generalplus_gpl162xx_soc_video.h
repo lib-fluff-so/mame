@@ -48,6 +48,7 @@ public:
 
 	void set_legacy_video_mode() { m_use_legacy_mode = true; }
 	void set_disallow_resolution_control() { m_disallow_resolution_control = true; }
+	void set_fixed_screen_area() { m_fixed_screen_area = true; } // screen geometry is driver-defined, don't override it from PPU resolution bits
 
 	void set_has_vga_modes() { m_has_vga_modes = true; } // GPL1624x and above add VGA modes
 	void set_has_3d_sprite_modes() { m_has_3d_sprites = true; } // GPL1625x and above add VGA modes
@@ -258,6 +259,7 @@ private:
 
 	// used for LCD games with fixed (croppted) resolution output, these might be enabling something else we can check
 	bool m_disallow_resolution_control;
+	bool m_fixed_screen_area;
 
 	// TODO: these could be handled by sub-classing the device, but until this gets refactored at least set these
 	//       to represent the differences
