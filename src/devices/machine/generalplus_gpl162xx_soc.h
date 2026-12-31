@@ -17,6 +17,8 @@
 #include "emupal.h"
 #include "screen.h"
 
+#include <deque>
+
 
 class generalplus_gpl162xx_base_device : public unsp_20_device, public device_mixer_interface
 {
@@ -41,6 +43,11 @@ public:
 	auto nand_data_out() { return m_nand_data_out.bind(); }
 
 	auto nand_data_in() { return m_nand_data_in.bind(); }
+
+	auto spi_out() { return m_spi_out.bind(); }
+	auto spi_reset() { return m_spi_reset.bind(); }
+
+	void recieve_spi_fifo_data(u8 data);
 
 
 	// hack for beijuehh / bornkidh
@@ -108,6 +115,9 @@ private:
 	devcb_write8 m_nand_data_out;
 
 	devcb_read8 m_nand_data_in;
+
+	devcb_write8 m_spi_out;
+	devcb_write8 m_spi_reset;
 
 	devcb_read16 m_space_read_cb;
 	devcb_write16 m_space_write_cb;
@@ -254,9 +264,17 @@ private:
 	u16 rtc_int_ctrl_r();
 	void rtc_int_ctrl_w(u16 data);
 
+	u16 spi_7940_ctrl_r();
+	void spi_7940_ctrl_w(u16 data);
+	u16 spi_7941_txstatus_r();
+	void spi_7941_txstatus_w(u16 data);
+	void spi_7942_txdata_w(u16 data);
+	u16 spi_7943_rxstatus_r();
+	void spi_7943_rxstatus_w(u16 data);
 	u16 spi_7944_rxdata_r();
 	u16 spi_7945_misc_control_reg_r();
-	void spi_7942_txdata_w(u16 data);
+	void spi_7945_misc_control_w(u16 data);
+	void spi_update_rx_flag();
 
 	void adc_setup_w(u16 data);
 	u16 madc_ctrl_r();
@@ -277,6 +295,7 @@ private:
 	inline void write_space(offs_t offset, u16 data);
 
 	void dma_complete(int state);
+	u8 dma_request(offs_t source);
 
 	u16 nand_7850_status_r();
 	u16 nand_data_r();
@@ -298,7 +317,6 @@ private:
 	u16 nand_ecc_err0_hb_r();
 	u16 nand_ecc_err1_hb_r();
 
-	u16 spi_rxstatus_r();
 
 	u16 efuse2_r();
 
@@ -363,6 +381,12 @@ private:
 	u16 m_nand_ecc_lpr_ckl_lb;
 	u16 m_nand_bch_ctrl;
 	u16 m_nand_ecc_ctrl;
+
+	u16 m_spi_ctrl;
+	u16 m_spi_tx_status;
+	u16 m_spi_rx_status;
+	u16 m_spi_misc;
+	std::deque<u8> m_spi_rx_fifo;
 
 	cs_callback_delegate m_cs_callback;
 
