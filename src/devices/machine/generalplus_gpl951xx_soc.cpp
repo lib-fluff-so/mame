@@ -39,8 +39,9 @@ void generalplus_gpl951xx_device::recieve_spi_fifo_data(u8 data)
 
 u8 generalplus_gpl951xx_device::get_byte_from_rx_fifo()
 {
+	if (m_bytes_in_spifc_rx_fifo == 0)
+		return 0xff;
 	u8 ret = m_spifc_rx_fifo[0];
-	if (m_bytes_in_spifc_rx_fifo > 0)
 	{
 
 		for (int i = 1; i < (16 * 2); i++)
@@ -82,11 +83,14 @@ u8 generalplus_gpl951xx_device::get_byte_from_rx_fifo()
 u16 generalplus_gpl951xx_device::spifc_ctrl_r()
 {
 	LOGMASKED(LOG_SPIFC, "%s: spifc_ctrl_r\n", machine().describe_context());
-	u16 ret = m_spifc_ctrl;
+	u16 ret = m_spifc_ctrl & 0x1ffe;
 
-	ret |= 0x8000; // tx_done
-	if (m_bytes_in_spifc_rx_fifo == 0) ret |= 0x4000; // rx_empty
 	ret |= 0x0001; // back2idle
+	ret |= 0x2000; // idle / ready
+	if (m_bytes_in_spifc_rx_fifo == 0)
+		ret |= 0x4000; // rx_empty
+	if (m_spifc_tx_done)
+		ret |= 0x8000; // tx_done
 
 	return ret;
 }
@@ -94,7 +98,9 @@ u16 generalplus_gpl951xx_device::spifc_ctrl_r()
 void generalplus_gpl951xx_device::spifc_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_SPIFC, "%s: spifc_ctrl_w %04x\n", machine().describe_context(), data);
-	m_spifc_ctrl = data;
+	if (data & 0x8000)
+		m_spifc_tx_done = false;
+	m_spifc_ctrl = data & 0x1ffe;
 }
 
 // P_SPIFC_CMD
@@ -131,24 +137,76 @@ void generalplus_gpl951xx_device::spifc_cmd_w(u16 data)
 
 	m_spifc_cmd = data;
 
+	// The command only executes when the manual/controller enable bit is set.
+	if (!(m_spifc_ctrl & 0x0100))
+		return;
+
+	const u8 cmd = data & 0x00ff;
+	u8 flash_cmd = cmd;
+
+	// Keep the host-visible quad/fast read commands, but use the flash's
+	// normal READ sequence (no dummy bytes) to match the SPIFC behaviour.
+	switch (cmd)
+	{
+	case 0x0b:
+	case 0x13:
+	case 0x0c:
+	case 0x3b:
+	case 0xeb:
+	case 0xec:
+	case 0xbb:
+	case 0xbc:
+		flash_cmd = 0x03;
+		break;
+	case 0x12:
+	case 0xad:
+		flash_cmd = 0x02;
+		break;
+	default:
+		break;
+	}
+
+	m_bytes_in_spifc_rx_fifo = 0;
+	m_spifc_write_active = false;
+	m_spifc_write_remaining = 0;
+
 	m_spi_reset(1);
-	m_spi_out_cmd(data & 0x00ff);
+	m_spi_out_cmd(flash_cmd);
 
-	if (!(m_spifc_para & 0x1000))
+	bool has_address = false;
+	switch (cmd)
 	{
-		m_spi_out((m_spifc_addr >> 16) & 0xff);
-		m_spi_out((m_spifc_addr >> 8) & 0xff);
-		m_spi_out((m_spifc_addr >> 0) & 0xff);
-
+	case 0x03: case 0x0b: case 0x13: case 0x0c: case 0x3b: case 0xeb:
+	case 0xec: case 0xbb: case 0xbc:
+	case 0x02: case 0x12: case 0xad:
+	case 0x20: case 0x21: case 0x52: case 0xd8: case 0x60: case 0xc7:
+		has_address = true;
+		break;
+	default:
+		break;
 	}
 
-	// how does byte count work? the FIFO is apparently in words
+	if (has_address)
+	{
+		auto clock_tx = [this](u8 b) {
+			m_spi_out(b);
+			if (m_bytes_in_spifc_rx_fifo)
+				m_bytes_in_spifc_rx_fifo--;
+		};
+		clock_tx((m_spifc_addr >> 16) & 0xff);
+		clock_tx((m_spifc_addr >> 8) & 0xff);
+		clock_tx((m_spifc_addr >> 0) & 0xff);
+	}
+
+	if ((cmd == 0x01 || cmd == 0x31 || cmd == 0x02 || cmd == 0x12 || cmd == 0xad) && m_spifc_tx_bc)
+	{
+		m_spifc_write_active = true;
+		m_spifc_write_remaining = m_spifc_tx_bc;
+	}
+
+	// clock out the requested number of read bytes
 	for (int i = 0; i < m_spifc_rx_bc; i++)
-	{
-		// clock it this many times to push data into the fifo?
 		m_spi_out(0x00);
-	}
-
 }
 
 // P_SPIFC_PARA
@@ -226,6 +284,14 @@ void generalplus_gpl951xx_device::spifc_txdat_w(u16 data)
 {
 	LOGMASKED(LOG_SPIFC, "%s: spifc_txdat_w %04x\n", machine().describe_context(), data);
 	m_spi_out(data & 0xff);
+	if (m_bytes_in_spifc_rx_fifo)
+		m_bytes_in_spifc_rx_fifo--;
+	if (m_spifc_write_active)
+	{
+		m_spifc_tx_done = true;
+		if (m_spifc_write_remaining && --m_spifc_write_remaining == 0)
+			m_spifc_write_active = false;
+	}
 }
 
 // P_SPIFC_RX_Data
@@ -395,6 +461,9 @@ void generalplus_gpl951xx_device::device_start()
 	save_item(NAME(m_memmode_wcmd));
 	save_item(NAME(m_spifc_rx_fifo));
 	save_item(NAME(m_spifc_rx_read_latch));
+	save_item(NAME(m_spifc_tx_done));
+	save_item(NAME(m_spifc_write_active));
+	save_item(NAME(m_spifc_write_remaining));
 	save_item(NAME(m_io_dir));
 	save_item(NAME(m_io_attrib));
 	save_item(NAME(m_io_buf));
@@ -466,7 +535,10 @@ void generalplus_gpl951xx_device::device_reset()
 	m_spifc_tx_bc = 0;
 	m_spifc_timing = 0;
 	m_bytes_in_spifc_rx_fifo = 0;
-	m_spifc_rx_read_latch = 0;
+	m_spifc_rx_read_latch = 0xffff;
+	m_spifc_tx_done = false;
+	m_spifc_write_active = false;
+	m_spifc_write_remaining = 0;
 	m_memmode_wcmd = 0;
 	m_spi_bank = 0;
 	m_sys_ctrl = 0;
@@ -1300,34 +1372,28 @@ template<int Port>
 u16 generalplus_gpl951xx_device::io_drv_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_drv_r\n", machine().describe_context(), 'a' + Port);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		return m_io_drv[Port];
-	return 0xffff;
+	return m_io_drv[Port];
 }
 
 template<int Port>
 void generalplus_gpl951xx_device::io_drv_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_drv_w %04x\n", machine().describe_context(), 'a' + Port, data);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		m_io_drv[Port] = data;
+	m_io_drv[Port] = data;
 }
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_mux_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_mux_r\n", machine().describe_context(), 'a' + Port);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		return m_io_mux[Port];
-	return 0xffff;
+	return m_io_mux[Port];
 }
 
 template<int Port>
 void generalplus_gpl951xx_device::io_mux_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_mux_w %04x\n", machine().describe_context(), 'a' + Port, data);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		m_io_mux[Port] = data;
+	m_io_mux[Port] = data;
 }
 
 template<int Port>
@@ -1336,38 +1402,32 @@ u16 generalplus_gpl951xx_device::io_latch_r()
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_latch_r\n", machine().describe_context(), 'a' + Port);
 	if (m_key_matrix_mode && (Port == 1 || Port == 5))
 		return io_data_r<Port>();
-	return 0xffff;
+	return m_io_latch[Port];
 }
 
 template<int Port>
 void generalplus_gpl951xx_device::io_latch_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_latch_w %04x\n", machine().describe_context(), 'a' + Port, data);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		m_io_latch[Port] = data;
+	m_io_latch[Port] = data;
 }
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_keyen_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_keyen_r\n", machine().describe_context(), 'a' + Port);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-		return m_io_keyen[Port];
-	return 0xffff;
+	return m_io_keyen[Port];
 }
 
 template<int Port>
 void generalplus_gpl951xx_device::io_keyen_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_keyen_w %04x\n", machine().describe_context(), 'a' + Port, data);
-	if (m_key_matrix_mode && (Port == 1 || Port == 5))
-	{
-		m_io_keyen[Port] = data;
-		if constexpr (Port == 1)
-			m_keychange_prev[0] = keychange_port_pins(0);
-		else if constexpr (Port == 5)
-			m_keychange_prev[3] = keychange_port_pins(3);
-	}
+	m_io_keyen[Port] = data;
+	if constexpr (Port == 1)
+		m_keychange_prev[0] = keychange_port_pins(0);
+	else if constexpr (Port == 5)
+		m_keychange_prev[3] = keychange_port_pins(3);
 }
 
 // Misc
@@ -1797,7 +1857,8 @@ u16 generalplus_gpl951xx_device::spi_direct_bank_r(offs_t offset)
 		return 0x0000;
 
 	offset += 0x1f7000;
-	offset += (m_spi_bank & 0x3f) * 0x200000;
+	// Direct XIP mapping is linear across the SPI flash window; the bank
+	// register is not applied here (matches the GP_SPI_DIRECT mapping).
 
 	u16 ret = (m_spiregion[((offset * 2) + 0) & (m_spisize-1)]) | (m_spiregion[((offset * 2) + 1) & (m_spisize-1)] << 8);
 	return ret;

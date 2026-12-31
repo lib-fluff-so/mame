@@ -285,6 +285,9 @@ private:
 	u8 m_bytes_in_spifc_rx_fifo;
 	u8 m_spifc_rx_fifo[16 * 2];
 	u16 m_spifc_rx_read_latch;
+	bool m_spifc_tx_done;
+	bool m_spifc_write_active;
+	u16 m_spifc_write_remaining;
 
 	u16 m_io_dir[6];
 	u16 m_io_attrib[6];
