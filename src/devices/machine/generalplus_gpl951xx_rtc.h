@@ -5,10 +5,12 @@
 
 #pragma once
 
+#include "dirtc.h"
 #include "machine/timer.h"
 
 class gpl951xx_rtc_device :   public device_t,
-						public device_memory_interface
+						public device_memory_interface,
+						public device_rtc_interface
 {
 public:
 
@@ -28,6 +30,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 	virtual space_config_vector memory_space_config() const override;
+	virtual void rtc_clock_updated(int year, int month, int day, int day_of_week, int hour, int minute, int second) override;
 
 private:
 	const address_space_config      m_space_config;

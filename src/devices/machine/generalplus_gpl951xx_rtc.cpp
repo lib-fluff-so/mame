@@ -4,6 +4,7 @@
 #include "emu.h"
 #include "generalplus_gpl951xx_rtc.h"
 
+
 #define LOG_RTC (1U << 1)
 
 #define VERBOSE     (LOG_RTC)
@@ -15,6 +16,7 @@ DEFINE_DEVICE_TYPE(GPL951XX_RTC, gpl951xx_rtc_device, "gpl951xx_rtc", "GPL951XX 
 gpl951xx_rtc_device::gpl951xx_rtc_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
 	device_t(mconfig, GPL951XX_RTC, tag, owner, clock),
 	device_memory_interface(mconfig, *this),
+	device_rtc_interface(mconfig, *this),
 	m_space_config("rtc", ENDIANNESS_LITTLE, 8, 8, 0, address_map_constructor(FUNC(gpl951xx_rtc_device::rtc_regs), this))
 {
 }
@@ -42,6 +44,7 @@ void gpl951xx_rtc_device::device_start()
 	save_item(NAME(m_read_dat));
 	save_item(NAME(m_write_dat));
 
+	save_item(NAME(m_reg02));
 	save_item(NAME(m_reg40));
 	save_item(NAME(m_reg50));
 
@@ -61,8 +64,26 @@ void gpl951xx_rtc_device::device_reset()
 	m_read_dat = 0;
 	m_write_dat = 0;
 
+	m_reg02 = 0x5a; // reliable
 	m_reg40 = 0;
 	m_reg50 = 0;
+}
+
+void gpl951xx_rtc_device::rtc_clock_updated(int year, int month, int day, int /*day_of_week*/, int hour, int minute, int second)
+{
+	// The games treat 2020-01-01 as day 1, so tick 0 corresponds to 2019-12-31 00:00.
+	auto days_from_civil = [](int y, unsigned m, unsigned d) -> s64
+	{
+		y -= m <= 2;
+		int const era = (y >= 0 ? y : y - 399) / 400;
+		unsigned const yoe = unsigned(y - era * 400);
+		unsigned const doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+		unsigned const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+		return s64(era) * 146097 + s64(doe) - 719468;
+	};
+	s64 const days = days_from_civil(year, unsigned(month), unsigned(day)) - days_from_civil(2019, 12, 31);
+	s64 const secs = days * 86400 + hour * 3600 + minute * 60 + second;
+	m_timerval = (secs > 0) ? (u64(secs) * 32768ull) : 0;
 }
 
 // Reg00
