@@ -44,7 +44,7 @@ DEFINE_DEVICE_TYPE(SUNPLUS_GCM394_AUDIO, sunplus_gcm394_audio_device, "gcm394_au
 #define SPG_LOG_ADPCM36     (0)
 
 #if SPG_LOG_ADPCM36
-static FILE *adpcm_file[16] = {};
+static FILE *adpcm_file[32] = {};
 #endif
 
 spg2xx_audio_device::spg2xx_audio_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock)
@@ -97,7 +97,7 @@ void spg2xx_audio_device::device_start()
 	save_item(NAME(m_channel_debug));
 	save_item(NAME(m_audio_curr_beat_base_count));
 
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < MAX_CHANNELS; i++)
 	{
 		save_item(NAME(m_adpcm[i].m_signal), i);
 		save_item(NAME(m_adpcm[i].m_step), i);
@@ -117,13 +117,13 @@ void spg2xx_audio_device::device_reset()
 	memset(m_audio_phase_regs, 0, 0x200 * sizeof(uint16_t));
 	memset(m_audio_ctrl_regs, 0, 0x400 * sizeof(uint16_t));
 
-	memset(m_sample_shift, 0, 16);
-	memset(m_sample_count, 0, sizeof(uint32_t) * 16);
-	memset(m_channel_rate, 0, sizeof(double) * 16);
-	memset(m_channel_rate_accum, 0, sizeof(double) * 16);
-	memset(m_rampdown_frame, 0, sizeof(uint32_t) * 16);
-	memset(m_envclk_frame, 4, sizeof(uint32_t) * 16);
-	memset(m_envelope_addr, 0, sizeof(uint32_t) * 16);
+	memset(m_sample_shift, 0, sizeof(m_sample_shift));
+	memset(m_sample_count, 0, sizeof(m_sample_count));
+	memset(m_channel_rate, 0, sizeof(m_channel_rate));
+	memset(m_channel_rate_accum, 0, sizeof(m_channel_rate_accum));
+	memset(m_rampdown_frame, 0, sizeof(m_rampdown_frame));
+	memset(m_envclk_frame, 4, sizeof(m_envclk_frame));
+	memset(m_envelope_addr, 0, sizeof(m_envelope_addr));
 
 	m_debug_samples = false;
 	m_debug_rates = false;
@@ -134,7 +134,7 @@ void spg2xx_audio_device::device_reset()
 
 	m_audio_beat->adjust(attotime::from_ticks(4, 281250), 0, attotime::from_ticks(4, 281250));
 
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < MAX_CHANNELS; i++)
 	{
 		m_channel_irq[i]->adjust(attotime::never);
 	}
@@ -143,7 +143,7 @@ void spg2xx_audio_device::device_reset()
 void spg2xx_audio_device::device_stop()
 {
 #if SPG_LOG_ADPCM36
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < MAX_CHANNELS; i++)
 	{
 		if (adpcm_file[i])
 		{
@@ -155,9 +155,10 @@ void spg2xx_audio_device::device_stop()
 
 TIMER_CALLBACK_MEMBER(spg2xx_audio_device::irq_tick)
 {
-	if (!BIT(m_audio_ctrl_regs[AUDIO_CHANNEL_FIQ_STATUS], param))
+	const uint32_t status = channel_mask_get(AUDIO_CHANNEL_FIQ_STATUS);
+	if (!BIT(status, param))
 	{
-		m_audio_ctrl_regs[AUDIO_CHANNEL_FIQ_STATUS] |= (1 << param);
+		channel_mask_set(AUDIO_CHANNEL_FIQ_STATUS, status | (1u << param));
 		m_ch_irq_cb(1);
 	}
 }
@@ -184,9 +185,13 @@ void spg2xx_audio_device::check_irqs(const uint16_t changed)
 
 uint16_t spg2xx_audio_device::audio_ctrl_r(offs_t offset)
 {
+	if (offset >= 0x40)
+		return m_audio_ctrl_regs[offset];
+
+	const offs_t reg = offset & 0x1f;
 	uint16_t data = m_audio_ctrl_regs[offset];
 
-	switch (offset)
+	switch (reg)
 	{
 	case AUDIO_CHANNEL_ENABLE:
 		LOGMASKED(LOG_SPU_READS, "audio_ctrl_r: Channel Enable: %04x\n", data);
@@ -214,12 +219,12 @@ uint16_t spg2xx_audio_device::audio_ctrl_r(offs_t offset)
 
 	case AUDIO_ENVCLK0:
 	case AUDIO_ENVCLK1:
-		LOGMASKED(LOG_SPU_READS | LOG_ENVELOPES, "audio_ctrl_r: Envelope Interval %d (lo): %04x\n", offset == AUDIO_ENVCLK0 ? 0 : 1, data);
+		LOGMASKED(LOG_SPU_READS | LOG_ENVELOPES, "audio_ctrl_r: Envelope Interval %d (lo): %04x\n", reg == AUDIO_ENVCLK0 ? 0 : 1, data);
 		break;
 
 	case AUDIO_ENVCLK0_HIGH:
 	case AUDIO_ENVCLK1_HIGH:
-		LOGMASKED(LOG_SPU_READS | LOG_ENVELOPES, "audio_ctrl_r: Envelope Interval %d (hi): %04x\n", offset == AUDIO_ENVCLK0_HIGH ? 0 : 1, data);
+		LOGMASKED(LOG_SPU_READS | LOG_ENVELOPES, "audio_ctrl_r: Envelope Interval %d (hi): %04x\n", reg == AUDIO_ENVCLK0_HIGH ? 0 : 1, data);
 		break;
 
 	case AUDIO_ENV_RAMP_DOWN:
@@ -442,39 +447,81 @@ uint16_t spg2xx_audio_device::audio_phase_r(offs_t offset)
 
 void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 {
-	switch (offset)
+	if (offset >= 0x40)
+	{
+		m_audio_ctrl_regs[offset] = data;
+		return;
+	}
+
+	const bool group1 = (offset & 0x20) != 0;
+	const offs_t reg = offset & 0x1f;
+	const uint32_t channel_base = group1 ? 16 : 0;
+	const uint32_t channel_limit = (channel_base + 16 < channel_count()) ? channel_base + 16 : channel_count();
+
+	// Offsets 0x20-0x3f are the high 16-bit halves of the control registers.
+	// Only channel mask and envelope clock registers have meaningful high halves.
+	if (group1)
+	{
+		switch (reg)
+		{
+		case AUDIO_CHANNEL_ENABLE:
+		case AUDIO_CHANNEL_FIQ_ENABLE:
+		case AUDIO_CHANNEL_FIQ_STATUS:
+		case AUDIO_ENVCLK0:
+		case AUDIO_ENVCLK0_HIGH:
+		case AUDIO_ENVCLK1:
+		case AUDIO_ENVCLK1_HIGH:
+		case AUDIO_ENV_RAMP_DOWN:
+		case AUDIO_CHANNEL_STOP:
+		case AUDIO_CHANNEL_ZERO_CROSS:
+		case AUDIO_CHANNEL_STATUS:
+		case AUDIO_CHANNEL_REPEAT:
+		case AUDIO_CHANNEL_ENV_MODE:
+		case AUDIO_CHANNEL_TONE_RELEASE:
+		case AUDIO_CHANNEL_ENV_IRQ:
+		case AUDIO_CHANNEL_PITCH_BEND:
+			break;
+		default:
+			m_audio_ctrl_regs[offset] = data;
+			return;
+		}
+	}
+
+	switch (reg)
 	{
 	case AUDIO_CHANNEL_ENABLE:
 	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Enable: %04x\n", data);
-		const uint16_t old = m_audio_ctrl_regs[offset];
-		m_audio_ctrl_regs[offset] = data;
-		const uint16_t changed = old ^ m_audio_ctrl_regs[offset];
-		for (uint32_t channel_bit = 0; channel_bit < 16; channel_bit++)
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_ENABLE);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_ENABLE, updated);
+		const uint32_t changed = old ^ updated;
+		for (uint32_t channel = channel_base; channel < channel_limit; channel++)
 		{
-			const uint16_t mask = 1 << channel_bit;
+			const uint32_t mask = 1u << channel;
 			if (!(changed & mask))
 				continue;
 
-			if (data & mask)
+			if (updated & mask)
 			{
-				LOGMASKED(LOG_SPU_WRITES, "Enabling channel %d, rate %f\n", channel_bit, m_channel_rate[channel_bit]);
-				if (m_audio_ctrl_regs[AUDIO_CHANNEL_STOP] & mask)
+				LOGMASKED(LOG_SPU_WRITES, "Enabling channel %d, rate %f\n", channel, m_channel_rate[channel]);
+				if (channel_mask_get(AUDIO_CHANNEL_STOP) & mask)
 					continue;
 
-				if (!(m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] & mask))
+				if (!(channel_mask_get(AUDIO_CHANNEL_STATUS) & mask))
 				{
-					LOGMASKED(LOG_SPU_WRITES, "Stop not set, starting playback on channel %d, mask %04x\n", channel_bit, mask);
-					start_channel(channel_bit);
+					LOGMASKED(LOG_SPU_WRITES, "Stop not set, starting playback on channel %d, mask %08x\n", channel, mask);
+					start_channel(channel);
 				}
 			}
 			else
 			{
-				LOGMASKED(LOG_SPU_WRITES, "Disabling channel %d\n", channel_bit);
-				if (m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] & mask)
+				LOGMASKED(LOG_SPU_WRITES, "Disabling channel %d\n", channel);
+				if (channel_mask_get(AUDIO_CHANNEL_STATUS) & mask)
 				{
-					LOGMASKED(LOG_SPU_WRITES, "Stopping channel %d\n", channel_bit);
-					stop_channel(channel_bit);
+					LOGMASKED(LOG_SPU_WRITES, "Stopping channel %d\n", channel);
+					stop_channel(channel);
 				}
 			}
 		}
@@ -487,19 +534,27 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 		break;
 
 	case AUDIO_CHANNEL_FIQ_ENABLE:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel FIQ Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_FIQ_ENABLE_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_FIQ_ENABLE);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_FIQ_ENABLE_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_FIQ_ENABLE, updated);
 		break;
+	}
 
 	case AUDIO_CHANNEL_FIQ_STATUS:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel FIQ Acknowledge: %04x\n", data);
-		//machine().debug_break();
-		m_audio_ctrl_regs[offset] &= ~(data & AUDIO_CHANNEL_FIQ_STATUS_MASK);
-		if (!m_audio_ctrl_regs[offset])
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_FIQ_STATUS);
+		const uint32_t updated = old & ~((uint32_t(data & AUDIO_CHANNEL_FIQ_STATUS_MASK) << channel_base));
+		channel_mask_set(AUDIO_CHANNEL_FIQ_STATUS, updated);
+		if (!updated)
 		{
 			m_ch_irq_cb(0);
 		}
 		break;
+	}
 
 	case AUDIO_BEAT_BASE_COUNT:
 		LOGMASKED(LOG_SPU_WRITES | LOG_BEAT, "audio_ctrl_w: Beat Base Count: %04x\n", data);
@@ -525,46 +580,29 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 
 	case AUDIO_ENVCLK0:
 	case AUDIO_ENVCLK1:
-	{
-		LOGMASKED(LOG_SPU_WRITES | LOG_ENVELOPES, "audio_ctrl_w: Envelope Interval %d (lo): %04x\n", offset == AUDIO_ENVCLK0 ? 0 : 1, data);
-		const uint16_t old = m_audio_ctrl_regs[offset];
-		m_audio_ctrl_regs[offset] = data;
-		const uint16_t changed = old ^ m_audio_ctrl_regs[offset];
-
-		if (!changed)
-			break;
-
-		const uint8_t channel_offset = offset == AUDIO_ENVCLK0 ? 0 : 8;
-		for (uint8_t channel_bit = 0; channel_bit < 4; channel_bit++)
-		{
-			const uint8_t shift = channel_bit << 2;
-			const uint16_t mask = 0x0f << shift;
-			if (changed & mask)
-			{
-				m_envclk_frame[channel_bit + channel_offset] = get_envclk_frame_count(channel_bit + channel_offset);
-			}
-		}
-		break;
-	}
-
 	case AUDIO_ENVCLK0_HIGH:
 	case AUDIO_ENVCLK1_HIGH:
 	{
-		LOGMASKED(LOG_SPU_WRITES | LOG_ENVELOPES, "audio_ctrl_w: Envelope Interval %d (hi): %04x\n", offset == AUDIO_ENVCLK0_HIGH ? 0 : 1, data);
+		const bool is_low = (reg == AUDIO_ENVCLK0 || reg == AUDIO_ENVCLK1);
+		const bool is_interval1 = (reg == AUDIO_ENVCLK1 || reg == AUDIO_ENVCLK1_HIGH);
+		LOGMASKED(LOG_SPU_WRITES | LOG_ENVELOPES, "audio_ctrl_w: Envelope Interval %d (%s): %04x\n", is_interval1 ? 1 : 0, is_low ? "lo" : "hi", data);
 		const uint16_t old = m_audio_ctrl_regs[offset];
 		m_audio_ctrl_regs[offset] = data;
-		const uint16_t changed = old ^ m_audio_ctrl_regs[offset];
+		const uint16_t changed = old ^ data;
+
 		if (!changed)
 			break;
 
-		const uint8_t channel_offset = offset == AUDIO_ENVCLK0_HIGH ? 0 : 8;
+		const uint32_t channel_offset = channel_base + (is_interval1 ? 8 : 0) + (is_low ? 0 : 4);
 		for (uint8_t channel_bit = 0; channel_bit < 4; channel_bit++)
 		{
 			const uint8_t shift = channel_bit << 2;
 			const uint16_t mask = 0x0f << shift;
 			if (changed & mask)
 			{
-				m_envclk_frame[channel_bit + channel_offset + 4] = get_envclk_frame_count(channel_bit + channel_offset);
+				const uint32_t channel = channel_offset + channel_bit;
+				if (channel < channel_count())
+					m_envclk_frame[channel] = get_envclk_frame_count(channel);
 			}
 		}
 		break;
@@ -573,19 +611,21 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 	case AUDIO_ENV_RAMP_DOWN:
 	{
 		LOGMASKED(LOG_SPU_WRITES | LOG_RAMPDOWN, "audio_ctrl_w: Envelope Fast Ramp Down: %04x\n", data);
-		const uint16_t old = m_audio_ctrl_regs[offset];
-		m_audio_ctrl_regs[offset] = (data & AUDIO_ENV_RAMP_DOWN_MASK) & m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS];
-		const uint16_t changed = old ^ m_audio_ctrl_regs[offset];
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_ENV_RAMP_DOWN);
+		const uint32_t updated = (old & ~half) | (((uint32_t(data & AUDIO_ENV_RAMP_DOWN_MASK) << channel_base) & half) & channel_mask_get(AUDIO_CHANNEL_STATUS));
+		channel_mask_set(AUDIO_ENV_RAMP_DOWN, updated);
+		const uint32_t changed = old ^ updated;
 		if (!changed)
 			break;
 
-		for (uint32_t channel_bit = 0; channel_bit < 16; channel_bit++)
+		for (uint32_t channel = channel_base; channel < channel_limit; channel++)
 		{
-			const uint16_t mask = 1 << channel_bit;
-			if ((changed & mask) && (data & mask))
+			const uint32_t mask = 1u << channel;
+			if ((changed & mask) && (updated & mask))
 			{
-				m_rampdown_frame[channel_bit] = get_rampdown_frame_count(channel_bit);
-				LOGMASKED(LOG_RAMPDOWN, "Preparing to ramp down channel %d in %d ticks\n", channel_bit, m_rampdown_frame[channel_bit] / 13);
+				m_rampdown_frame[channel] = get_rampdown_frame_count(channel);
+				LOGMASKED(LOG_RAMPDOWN, "Preparing to ramp down channel %d in %d ticks\n", channel, m_rampdown_frame[channel] / 13);
 			}
 		}
 		break;
@@ -594,32 +634,38 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 	case AUDIO_CHANNEL_STOP:
 	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Stop Status: %04x\n", data);
-		const uint16_t old = m_audio_ctrl_regs[offset];
-		m_audio_ctrl_regs[offset] &= ~data;
-		const uint16_t changed = old ^ m_audio_ctrl_regs[offset];
-		for (uint32_t channel_bit = 0; channel_bit < 16; channel_bit++)
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_STOP);
+		const uint32_t updated = old & ~((uint32_t(data) << channel_base));
+		channel_mask_set(AUDIO_CHANNEL_STOP, updated);
+		const uint32_t changed = old ^ updated;
+		for (uint32_t channel = channel_base; channel < channel_limit; channel++)
 		{
-			const uint16_t mask = 1 << channel_bit;
+			const uint32_t mask = 1u << channel;
 			if (!(changed & mask))
 				continue;
 
-			LOGMASKED(LOG_SPU_WRITES, "Clearing stop status of channel %d, rate %f\n", channel_bit, m_channel_rate[channel_bit]);
-			if (!(m_audio_ctrl_regs[AUDIO_CHANNEL_ENABLE] & mask))
+			LOGMASKED(LOG_SPU_WRITES, "Clearing stop status of channel %d, rate %f\n", channel, m_channel_rate[channel]);
+			if (!(channel_mask_get(AUDIO_CHANNEL_ENABLE) & mask))
 				continue;
 
-			if (!(m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] & mask))
+			if (!(channel_mask_get(AUDIO_CHANNEL_STATUS) & mask))
 			{
-				LOGMASKED(LOG_SPU_WRITES, "Enable set, starting playback on channel %d, mask %04x\n", channel_bit, mask);
-				start_channel(channel_bit);
+				LOGMASKED(LOG_SPU_WRITES, "Enable set, starting playback on channel %d, mask %08x\n", channel, mask);
+				start_channel(channel);
 			}
 		}
 		break;
 	}
 
 	case AUDIO_CHANNEL_ZERO_CROSS:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Zero-Cross Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_ZERO_CROSS_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_ZERO_CROSS);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_ZERO_CROSS_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_ZERO_CROSS, updated);
 		break;
+	}
 
 	case AUDIO_CONTROL:
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Control: %04x (SOFTCH:%d, COMPEN:%d, NOHIGH:%d, NOINT:%d, EQEN:%d, VOLSEL:%d)\n", data
@@ -664,29 +710,53 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 		break;
 
 	case AUDIO_CHANNEL_REPEAT:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Repeat Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_REPEAT_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_REPEAT);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_REPEAT_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_REPEAT, updated);
 		break;
+	}
 
 	case AUDIO_CHANNEL_ENV_MODE:
+	{
 		LOGMASKED(LOG_SPU_WRITES | LOG_ENVELOPES, "audio_ctrl_w: Channel Envelope Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_ENV_MODE_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_ENV_MODE);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_ENV_MODE_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_ENV_MODE, updated);
 		break;
+	}
 
 	case AUDIO_CHANNEL_TONE_RELEASE:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Tone Release Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_TONE_RELEASE_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_TONE_RELEASE);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_TONE_RELEASE_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_TONE_RELEASE, updated);
 		break;
+	}
 
 	case AUDIO_CHANNEL_ENV_IRQ:
+	{
 		LOGMASKED(LOG_SPU_WRITES | LOG_ENVELOPES, "audio_ctrl_w: Channel Envelope IRQ Acknowledge: %04x\n", data);
-		m_audio_ctrl_regs[offset] &= ~data & AUDIO_CHANNEL_ENV_IRQ_MASK;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_ENV_IRQ);
+		const uint32_t updated = old & ~((uint32_t(data & AUDIO_CHANNEL_ENV_IRQ_MASK) << channel_base));
+		channel_mask_set(AUDIO_CHANNEL_ENV_IRQ, updated);
 		break;
+	}
 
 	case AUDIO_CHANNEL_PITCH_BEND:
+	{
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Channel Pitch Bend Enable: %04x\n", data);
-		m_audio_ctrl_regs[offset] = data & AUDIO_CHANNEL_PITCH_BEND_MASK;
+		const uint32_t half = 0xffffu << channel_base;
+		const uint32_t old = channel_mask_get(AUDIO_CHANNEL_PITCH_BEND);
+		const uint32_t updated = (old & ~half) | ((uint32_t(data & AUDIO_CHANNEL_PITCH_BEND_MASK) << channel_base) & half);
+		channel_mask_set(AUDIO_CHANNEL_PITCH_BEND, updated);
 		break;
+	}
 
 	case AUDIO_SOFT_PHASE:
 		LOGMASKED(LOG_SPU_WRITES, "audio_ctrl_w: Software Channel Phase: %04x\n", data);
@@ -724,7 +794,6 @@ void spg2xx_audio_device::audio_ctrl_w(offs_t offset, uint16_t data)
 		break;
 	}
 }
-
 void spg2xx_audio_device::audio_phase_w(offs_t offset, uint16_t data)
 {
 	const uint16_t channel = (offset & 0x01f0) >> 4;
@@ -878,7 +947,7 @@ void spg2xx_audio_device::sound_stream_update(sound_stream &stream)
 		int32_t left_total = 0;
 		int32_t right_total = 0;
 
-		for (uint32_t channel = 0; channel < 16; channel++)
+		for (uint32_t channel = 0; channel < channel_count(); channel++)
 		{
 			if (!get_channel_status(channel))
 			{
@@ -920,8 +989,8 @@ void spg2xx_audio_device::sound_stream_update(sound_stream &stream)
 				left_total += ((int16_t)sample * (int16_t)pan_left) >> 14;
 				right_total += ((int16_t)sample * (int16_t)pan_right) >> 14;
 
-				const uint16_t mask = (1 << channel);
-				if (m_audio_ctrl_regs[AUDIO_ENV_RAMP_DOWN] & mask)
+				const uint32_t mask = (1u << channel);
+				if (channel_mask_get(AUDIO_ENV_RAMP_DOWN) & mask)
 				{
 					if (m_rampdown_frame[channel] > 0)
 					{
@@ -934,7 +1003,7 @@ void spg2xx_audio_device::sound_stream_update(sound_stream &stream)
 						audio_rampdown_tick(channel);
 					}
 				}
-				else if (!(m_audio_ctrl_regs[AUDIO_CHANNEL_ENV_MODE] & mask))
+				else if (!(channel_mask_get(AUDIO_CHANNEL_ENV_MODE) & mask))
 				{
 					if (m_envclk_frame[channel] > 0)
 					{
@@ -980,7 +1049,7 @@ void spg2xx_audio_device::sound_stream_update(sound_stream &stream)
 
 inline void spg2xx_audio_device::start_channel(const uint32_t channel)
 {
-	if (BIT(m_audio_ctrl_regs[AUDIO_CHANNEL_FIQ_ENABLE], channel))
+	if (BIT(channel_mask_get(AUDIO_CHANNEL_FIQ_ENABLE), channel))
 	{
 		m_channel_irq[channel]->adjust(attotime::from_hz(m_channel_rate[channel]), channel, attotime::from_hz(m_channel_rate[channel]));
 	}
@@ -989,7 +1058,7 @@ inline void spg2xx_audio_device::start_channel(const uint32_t channel)
 		m_channel_irq[channel]->adjust(attotime::never);
 	}
 
-	m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] |= (1 << channel);
+	channel_mask_set(AUDIO_CHANNEL_STATUS, channel_mask_get(AUDIO_CHANNEL_STATUS) | (1u << channel));
 	m_envelope_addr[channel] = get_envelope_addr(channel);
 	set_envelope_count(channel, get_envelope_load(channel));
 
@@ -1005,11 +1074,11 @@ inline void spg2xx_audio_device::start_channel(const uint32_t channel)
 
 inline void spg2xx_audio_device::stop_channel(const uint32_t channel)
 {
-	m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] &= ~(1 << channel);
-	m_audio_ctrl_regs[AUDIO_CHANNEL_STOP] |= (1 << channel);
-	m_audio_regs[(channel << 4) | AUDIO_MODE] &= ~AUDIO_ADPCM_MASK;
-	m_audio_ctrl_regs[AUDIO_CHANNEL_TONE_RELEASE] &= ~(1 << channel);
-	m_audio_ctrl_regs[AUDIO_ENV_RAMP_DOWN] &= ~(1 << channel);
+	channel_mask_set(AUDIO_CHANNEL_STATUS, channel_mask_get(AUDIO_CHANNEL_STATUS) & ~(1u << channel));
+	channel_mask_set(AUDIO_CHANNEL_STOP, channel_mask_get(AUDIO_CHANNEL_STOP) | (1u << channel));
+	m_audio_regs[(channel << 4) | AUDIO_MODE] = 0;
+	channel_mask_set(AUDIO_CHANNEL_TONE_RELEASE, channel_mask_get(AUDIO_CHANNEL_TONE_RELEASE) & ~(1u << channel));
+	channel_mask_set(AUDIO_ENV_RAMP_DOWN, channel_mask_get(AUDIO_ENV_RAMP_DOWN) & ~(1u << channel));
 	m_channel_irq[channel]->adjust(attotime::never);
 #if SPG_LOG_ADPCM36
 	if (get_adpcm36_bit(channel))
@@ -1134,7 +1203,7 @@ bool spg2xx_audio_device::fetch_sample(const uint32_t channel)
 #if SPG_LOG_ADPCM36
 	if (get_adpcm36_bit(channel))
 	{
-		static int adpcm_file_counts[16] = {};
+		static int adpcm_file_counts[32] = {};
 
 		if (adpcm_file[channel] == nullptr)
 		{
@@ -1142,7 +1211,7 @@ bool spg2xx_audio_device::fetch_sample(const uint32_t channel)
 			snprintf(file_buf, 256, "adpcm36_chan%d_%d.bin", channel, adpcm_file_counts[channel]);
 			adpcm_file[channel] = fopen(file_buf, "wb");
 		}
-		static int blah[16] = {};
+		static int blah[32] = {};
 		if ((blah[channel] & 3) == 0)
 		{
 			LOGMASKED(LOG_SAMPLES, "Channel %d: Raw sample %04x\n", channel, raw_sample);
@@ -1336,14 +1405,16 @@ uint32_t spg2xx_audio_device::get_envclk_frame_count(const uint32_t channel)
 
 uint32_t spg2xx_audio_device::get_envelope_clock(const offs_t channel) const
 {
-	if (channel < 4)
-		return (m_audio_ctrl_regs[AUDIO_ENVCLK0] >> (channel << 2)) & 0x000f;
-	else if (channel < 8)
-		return (m_audio_ctrl_regs[AUDIO_ENVCLK0_HIGH] >> ((channel - 4) << 2)) & 0x000f;
-	else if (channel < 12)
-		return (m_audio_ctrl_regs[AUDIO_ENVCLK1] >> ((channel - 8) << 2)) & 0x000f;
+	const offs_t group_offset = (channel >= 16) ? 0x20 : 0x00;
+	const offs_t base_channel = channel & 0x0f;
+	if (base_channel < 4)
+		return (m_audio_ctrl_regs[AUDIO_ENVCLK0 + group_offset] >> (base_channel << 2)) & 0x000f;
+	else if (base_channel < 8)
+		return (m_audio_ctrl_regs[AUDIO_ENVCLK0_HIGH + group_offset] >> ((base_channel - 4) << 2)) & 0x000f;
+	else if (base_channel < 12)
+		return (m_audio_ctrl_regs[AUDIO_ENVCLK1 + group_offset] >> ((base_channel - 8) << 2)) & 0x000f;
 	else
-		return (m_audio_ctrl_regs[AUDIO_ENVCLK1_HIGH] >> ((channel - 12) << 2)) & 0x000f;
+		return (m_audio_ctrl_regs[AUDIO_ENVCLK1_HIGH + group_offset] >> ((base_channel - 12) << 2)) & 0x000f;
 }
 
 bool spg2xx_audio_device::audio_envelope_tick(const uint32_t channel)
