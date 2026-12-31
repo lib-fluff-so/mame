@@ -14,6 +14,7 @@
 
 #include "emu.h"
 #include "generalplus_gpl16250.h"
+#include "machine/i2cmem.h"
 
 
 namespace {
@@ -32,6 +33,44 @@ public:
 
 private:
 	void common_config(machine_config &config) ATTR_COLD;
+};
+
+class jak_bj_game_state : public gpl162xx_rom_base_state
+{
+public:
+	jak_bj_game_state(const machine_config &mconfig, device_type type, const char *tag) :
+		gpl162xx_rom_base_state(mconfig, type, tag),
+		m_i2cmem(*this, "i2cmem")
+	{
+	}
+
+	void jak_bj_24c04(machine_config &config) ATTR_COLD;
+
+protected:
+	virtual void machine_start() override ATTR_COLD;
+
+private:
+	required_device<i2c_24c04_device> m_i2cmem;
+
+	memory_passthrough_handler m_portb_read_tap;
+	memory_passthrough_handler m_portb_write_tap;
+
+	uint16_t m_portb_buf = 0;
+	uint16_t m_portb_dir = 0;
+	uint16_t m_portb_attr = 0;
+	int m_i2c_sda = -1;
+	int m_i2c_scl = -1;
+
+	bool host_sda_low() const { return (m_portb_dir & 0x0010) && (((m_portb_buf ^ m_portb_attr) & 0x0010) != 0); }
+	bool host_scl_low() const { return (m_portb_dir & 0x0020) && (((m_portb_buf ^ m_portb_attr) & 0x0020) != 0); }
+
+	uint16_t portb_sda() const
+	{
+		if (m_portb_dir & 0x0010)
+			return host_sda_low() ? 0 : 1;
+		return m_i2cmem->read_sda() ? 1 : 0;
+	}
+	void i2c_update();
 };
 
 class tkmag220_game_state : public gpl162xx_rom_base_state
@@ -160,6 +199,78 @@ void gpl162xx_rom_base_state::gpl16230a_rom(machine_config &config)
 {
 	GPL16230A(config, m_maincpu, 96000000, m_screen);
 	common_config(config);
+}
+
+void jak_bj_game_state::jak_bj_24c04(machine_config &config)
+{
+	gcm394_game_state::base(config);
+	I2C_24C04(config, "i2cmem", 0);
+}
+
+void jak_bj_game_state::i2c_update()
+{
+	const int new_sda = host_sda_low() ? 0 : 1;
+	const int new_scl = host_scl_low() ? 0 : 1;
+
+	// I2C lines are open-drain: change SCL while SDA is stable; if both
+	// change together, lower SCL first so an SDA edge is not seen as START/STOP.
+	if (new_scl != m_i2c_scl && new_scl == 0)
+	{
+		m_i2cmem->write_scl(0);
+		m_i2c_scl = 0;
+	}
+	if (new_sda != m_i2c_sda)
+	{
+		m_i2cmem->write_sda(new_sda);
+		m_i2c_sda = new_sda;
+	}
+	if (new_scl != m_i2c_scl)
+	{
+		m_i2cmem->write_scl(new_scl);
+		m_i2c_scl = new_scl;
+	}
+}
+
+void jak_bj_game_state::machine_start()
+{
+	gpl162xx_rom_base_state::machine_start();
+
+	save_item(NAME(m_portb_buf));
+	save_item(NAME(m_portb_dir));
+	save_item(NAME(m_portb_attr));
+	save_item(NAME(m_i2c_sda));
+	save_item(NAME(m_i2c_scl));
+
+	m_portb_buf = 0;
+	m_portb_dir = 0;
+	m_portb_attr = 0;
+	m_i2c_sda = -1;
+	m_i2c_scl = -1;
+
+	address_space &program = m_maincpu->space(AS_PROGRAM);
+	m_portb_read_tap = program.install_read_tap(
+		0x7868, 0x7869, "jak_bj_portb_i2c_r",
+		[this](offs_t offset, u16 &data, u16 mem_mask)
+		{
+			if (offset == 0x7868)
+				data = (data & ~0x0030) | (portb_sda() << 4) | ((host_scl_low() ? 0 : 1) << 5);
+			else if (offset == 0x7869)
+				data = m_portb_buf;
+		});
+	m_portb_write_tap = program.install_write_tap(
+		0x7868, 0x786b, "jak_bj_portb_i2c_w",
+		[this](offs_t offset, u16 &data, u16 mem_mask)
+		{
+			if (offset == 0x7868 || offset == 0x7869)
+				m_portb_buf = data;
+			else if (offset == 0x786a)
+				m_portb_dir = data;
+			else if (offset == 0x786b)
+				m_portb_attr = data;
+			i2c_update();
+		});
+
+	i2c_update();
 }
 
 static INPUT_PORTS_START( base )
@@ -909,7 +1020,7 @@ void gameu_handheld_game_state::init_gameu108()
 // the JAKKS ones of these seem to be known as 'Generalplus GPAC500' hardware?
 CONS( 2008, jak_spmm, 0, 0, base, jak_spmm, gpl162xx_rom_base_state, empty_init, "JAKKS Pacific, Inc. / Santa Cruz Games",     "The Amazing Spider-Man and the Masked Menace (JAKKS Pacific TV Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 CONS( 2008, jak_prr,  0, 0, base, jak_spmm, gpl162xx_rom_base_state, empty_init, "JAKKS Pacific, Inc. / HotGen Ltd.",          "Power Rangers to the Rescue (JAKKS Pacific TV Game) (Aug 8 2008 16:46:59)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
-CONS( 2008, jak_bj,   0, 0, base, jak_bj,   gpl162xx_rom_base_state, empty_init, "JAKKS Pacific, Inc. / PopCap / HotGen Ltd.", "Bejeweled Deluxe (JAKKS Pacific TV Game) (Feb 28 2008 22:54:43)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2008, jak_bj,   0, 0, jak_bj_24c04, jak_bj,   jak_bj_game_state, empty_init, "JAKKS Pacific, Inc. / PopCap / HotGen Ltd.", "Bejeweled Deluxe (JAKKS Pacific TV Game) (Feb 28 2008 22:54:43)", 0 )
 CONS( 2009, jak_tpir, 0, 0, base, jak_spmm, gpl162xx_rom_base_state, empty_init, "JAKKS Pacific, Inc. / HotGen Ltd.",          "The Price Is Right (JAKKS Pacific TV Game) (Mar 24 2009 17:34:55)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
 // These are ports of the 'Family Sport' games to GPL16250 type hardware, but they don't seem to use many unSP 2.0 instructions.

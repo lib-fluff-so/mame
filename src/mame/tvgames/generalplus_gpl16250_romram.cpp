@@ -446,6 +446,77 @@ void lazertag_game_state::machine_reset()
 	jak_s500_game_state::machine_reset();
 }
 
+void paccon_game_state::paccon(machine_config &config)
+{
+	gpl16250va_romram(config);
+	I2C_24C16(config, "i2cmem", 0);
+}
+
+void paccon_game_state::paccon_i2c_update()
+{
+	const int new_sda = paccon_host_sda_low() ? 0 : 1;
+	const int new_scl = paccon_host_scl_low() ? 0 : 1;
+
+	// I2C lines are open-drain: change SCL while SDA is stable; if both
+	// change together, lower SCL first so an SDA edge is not seen as START/STOP.
+	if (new_scl != m_paccon_i2c_scl && new_scl == 0)
+	{
+		m_i2cmem->write_scl(0);
+		m_paccon_i2c_scl = 0;
+	}
+	if (new_sda != m_paccon_i2c_sda)
+	{
+		m_i2cmem->write_sda(new_sda);
+		m_paccon_i2c_sda = new_sda;
+	}
+	if (new_scl != m_paccon_i2c_scl)
+	{
+		m_i2cmem->write_scl(new_scl);
+		m_paccon_i2c_scl = new_scl;
+	}
+}
+
+void paccon_game_state::machine_start()
+{
+	wrlshunt_game_state::machine_start();
+
+	save_item(NAME(m_paccon_portb_buf));
+	save_item(NAME(m_paccon_portb_dir));
+	save_item(NAME(m_paccon_portb_attr));
+	save_item(NAME(m_paccon_i2c_sda));
+	save_item(NAME(m_paccon_i2c_scl));
+
+	m_paccon_portb_buf = 0;
+	m_paccon_portb_dir = 0;
+	m_paccon_portb_attr = 0;
+	m_paccon_i2c_sda = -1;
+	m_paccon_i2c_scl = -1;
+
+	address_space &program = m_maincpu->space(AS_PROGRAM);
+	m_portb_read_tap = program.install_read_tap(
+		0x7868, 0x7868, "paccon_portb_i2c_r",
+		[this](offs_t offset, u16 &data, u16 mem_mask)
+		{
+			if (offset == 0x7868)
+				data = (data & ~0x0030) | (paccon_portb_sda() << 4) | ((paccon_host_scl_low() ? 0 : 1) << 5);
+		});
+	m_portb_write_tap = program.install_write_tap(
+		0x7868, 0x786b, "paccon_portb_i2c_w",
+		[this](offs_t offset, u16 &data, u16 mem_mask)
+		{
+			if (offset == 0x7868 || offset == 0x7869)
+				m_paccon_portb_buf = data;
+			else if (offset == 0x786a)
+				m_paccon_portb_dir = data;
+			else if (offset == 0x786b)
+				m_paccon_portb_attr = data;
+			paccon_i2c_update();
+		});
+
+	// Put the bus into its idle (released) state before the CPU starts.
+	paccon_i2c_update();
+}
+
 void paccon_game_state::machine_reset()
 {
 	jak_s500_game_state::machine_reset();
@@ -650,7 +721,7 @@ ROM_END
 // ----------------------------------------------------
 
 // also sold as "Pac-Man Connect & Play 35th Anniversary" (same ROM?)
-CONS( 2012, paccon, 0, 0, gpl16250va_romram, paccon, paccon_game_state, init_wrlshunt, "Bandai", "Pac-Man Connect & Play (Feb 14 2012 10:46:23)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2012, paccon, 0, 0, paccon, paccon, paccon_game_state, init_wrlshunt, "Bandai", "Pac-Man Connect & Play (Feb 14 2012 10:46:23)", 0 )
 
 
 CONS( 2009, jak_swcl, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Star Wars: The Clone Wars - Republic Squadron (JAKKS Pacific TV Motion Game) (May 6 2009 12:53:31)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
