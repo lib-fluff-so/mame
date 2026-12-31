@@ -44,7 +44,12 @@ gcm394_base_video_device::gcm394_base_video_device(const machine_config &mconfig
 	m_has_vga_modes(false),
 	m_has_3d_sprites(false),
 	m_has_gpl162xx_b_features(false),
-	m_has_gpl162xx_b_extended_sprites(false)
+	m_has_gpl162xx_b_extended_sprites(false),
+	m_tft_panel_mode(false),
+	m_tft_panel_data(0),
+	m_tft_show_x(0),
+	m_tft_show_y(0),
+	m_tft_panel_write_cb(*this)
 {
 }
 
@@ -207,6 +212,8 @@ void gcm394_base_video_device::device_start()
 {
 	m_maxgfxelement = 0;
 
+	m_tft_panel_write_cb.resolve();
+
 	// debug helper only
 	if (memregion(":maincpu"))
 		decodegfx(":maincpu");
@@ -258,6 +265,9 @@ void gcm394_base_video_device::device_start()
 	save_item(NAME(m_spriteram));
 	save_item(NAME(m_paletteram));
 	save_item(NAME(m_maxgfxelement));
+	save_item(NAME(m_tft_panel_data));
+	save_item(NAME(m_tft_show_x));
+	save_item(NAME(m_tft_show_y));
 }
 
 void gcm394_base_video_device::device_reset()
@@ -296,6 +306,10 @@ void gcm394_base_video_device::device_reset()
 	m_xirqpos = 0x0000;
 	m_yirqpos = 0x0000;
 	m_703c_tvcontrol1 = 0x0000;
+
+	m_tft_panel_data = 0x0000;
+	m_tft_show_x = 0x0000;
+	m_tft_show_y = 0x0000;
 
 	m_7042_sprite = 0x0000;
 
@@ -882,6 +896,45 @@ u16 gcm394_base_video_device::video_707c_r()
 // # not on GPL16250 (GPAC500 only?)
 // * not on GPL1622x / GPL1623x / GPAC500
 //
+
+void gcm394_base_video_device::tft_panel_data_w(u16 data)
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::tft_panel_data_w %04x\n", machine().describe_context(), data);
+	if (!m_tft_panel_mode)
+		return;
+	m_tft_panel_data = data;
+	m_tft_panel_write_cb(data);
+}
+
+u16 gcm394_base_video_device::tft_show_x_r()
+{
+	if (!m_tft_panel_mode)
+		return 0x0000;
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::tft_show_x_r (returning %04x)\n", machine().describe_context(), m_tft_show_x);
+	return m_tft_show_x;
+}
+
+void gcm394_base_video_device::tft_show_x_w(u16 data)
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::tft_show_x_w %04x\n", machine().describe_context(), data);
+	if (m_tft_panel_mode)
+		m_tft_show_x = data;
+}
+
+u16 gcm394_base_video_device::tft_show_y_r()
+{
+	if (!m_tft_panel_mode)
+		return 0x0000;
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::tft_show_y_r (returning %04x)\n", machine().describe_context(), m_tft_show_y);
+	return m_tft_show_y;
+}
+
+void gcm394_base_video_device::tft_show_y_w(u16 data)
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::tft_show_y_w %04x\n", machine().describe_context(), data);
+	if (m_tft_panel_mode)
+		m_tft_show_y = data;
+}
 
 u16 gcm394_base_video_device::ppu_enable_r()
 {

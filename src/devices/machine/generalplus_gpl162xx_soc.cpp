@@ -72,6 +72,8 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_gpl_dma(*this, "gpl_dma"),
 	m_gpl_timebase(*this, "gpl_timebase"),
 	m_disable_timebase_interrupts(false),
+	m_tft_panel_mode_cfg(false),
+	m_tft_panel_write_cb(*this),
 	m_boot_mode(0)
 {
 }
@@ -2958,6 +2960,10 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 
 	map(0x007051, 0x007051).r(m_spg_video, FUNC(gcm394_base_video_device::video_7051_r)); // wrlshunt checks this (doesn't exist on older SPG?)
 
+	map(0x00705b, 0x00705b).w(m_spg_video, FUNC(gcm394_base_video_device::tft_panel_data_w));
+	map(0x00706c, 0x00706c).rw(m_spg_video, FUNC(gcm394_base_video_device::tft_show_x_r), FUNC(gcm394_base_video_device::tft_show_x_w));
+	map(0x00706e, 0x00706e).rw(m_spg_video, FUNC(gcm394_base_video_device::tft_show_y_r), FUNC(gcm394_base_video_device::tft_show_y_w));
+
 	map(0x007062, 0x007062).rw(m_spg_video, FUNC(gcm394_base_video_device::videoirq_source_enable_r), FUNC(gcm394_base_video_device::videoirq_source_enable_w));
 	map(0x007063, 0x007063).rw(m_spg_video, FUNC(gcm394_base_video_device::video_7063_videoirq_source_r), FUNC(gcm394_base_video_device::video_7063_videoirq_source_ack_w));
 
@@ -3406,6 +3412,10 @@ void generalplus_gpl162xx_base_device::device_start()
 
 	m_cs_callback.resolve();
 	m_gpio_change_cb.resolve();
+	m_tft_panel_write_cb.resolve();
+
+	if (m_tft_panel_mode_cfg)
+		m_spg_video->set_tft_panel_mode();
 
 	save_item(NAME(m_sys_ctrl));
 	save_item(NAME(m_clock_ctrl));
@@ -3757,6 +3767,7 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	m_spg_video->write_video_irq_callback().set(FUNC(generalplus_gpl162xx_base_device::videoirq_w));
 	m_spg_video->space_read_callback().set(FUNC(generalplus_gpl162xx_base_device::read_space));
 	m_spg_video->set_video_space(DEVICE_SELF, AS_PROGRAM);
+	m_spg_video->set_tft_panel_write_callback(FUNC(generalplus_gpl162xx_base_device::tft_panel_write));
 
 	TIMER(config, m_timer[0]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<0>));
 	TIMER(config, m_timer[1]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<1>));

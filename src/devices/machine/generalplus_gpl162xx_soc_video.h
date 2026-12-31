@@ -128,6 +128,17 @@ public:
 	u16 ppu_enable_r();
 	void ppu_enable_w(u16 data);
 
+	using tft_panel_write_delegate = device_delegate<void (u16)>;
+
+	void set_tft_panel_mode(bool enable = true) { m_tft_panel_mode = enable; }
+	template <typename... T> void set_tft_panel_write_callback(T &&... args) { m_tft_panel_write_cb.set(std::forward<T>(args)...); }
+	void tft_panel_data_w(u16 data);
+	u16 tft_show_x_r();
+	void tft_show_x_w(u16 data);
+	u16 tft_show_y_r();
+	void tft_show_y_w(u16 data);
+	bool tft_highres() const { return (m_707f & 0x0010) != 0; }
+
 	void tv_saturation_w(u16 data);
 	void tv_hue_w(u16 data);
 	void tv_brightness_w(u16 data);
@@ -254,6 +265,11 @@ private:
 	bool m_has_3d_sprites; // 5x parts only
 	bool m_has_gpl162xx_b_features;
 	bool m_has_gpl162xx_b_extended_sprites; // could probably just check if it's a B model and has VGA support
+	bool m_tft_panel_mode;
+	u16 m_tft_panel_data;
+	u16 m_tft_show_x;
+	u16 m_tft_show_y;
+	tft_panel_write_delegate m_tft_panel_write_cb;
 };
 
 class gcm394_video_device : public gcm394_base_video_device

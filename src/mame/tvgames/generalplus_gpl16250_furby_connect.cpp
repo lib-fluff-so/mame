@@ -30,6 +30,7 @@ public:
 protected:
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
+	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 	virtual u16 cs0_r(offs_t offset) override;
 	virtual void cs0_w(offs_t offset, u16 data) override;
@@ -127,11 +128,17 @@ void furby_connect_state::machine_reset()
 	update_flash_cs();
 }
 
+u32 furby_connect_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
+{
+	return m_maincpu->screen_update(screen, bitmap, cliprect);
+}
+
 void furby_connect_state::furby_connect(machine_config &config)
 {
 	set_addrmap(0, &gcm394_game_state::cs_map_base);
 
-	GPL16250VA(config, m_maincpu, 48000000, m_screen);
+	GPL16250VA(config, m_maincpu, 96000000, m_screen);
+	m_maincpu->set_default_bios_tag("unk");
 	m_maincpu->porta_in().set_ioport("IN0");
 	m_maincpu->portb_in().set_ioport("IN1");
 	m_maincpu->portc_in().set_ioport("IN2");
@@ -152,11 +159,11 @@ void furby_connect_state::furby_connect(machine_config &config)
 	m_maincpu->spi_out().set(FUNC(furby_connect_state::spi_out));
 	m_maincpu->spi_reset().set(FUNC(furby_connect_state::spi_reset));
 
-	SCREEN(config, m_screen);
+	SCREEN(config, m_screen).set_lcd();
 	m_screen->set_refresh_hz(60);
-	m_screen->set_size(320 * 2, 262 * 2);
-	m_screen->set_visarea(0, (320 * 2) - 1, 0, (240 * 2) - 1);
-	m_screen->set_screen_update("maincpu", FUNC(generalplus_gpl16250va_device::screen_update));
+	m_screen->set_size(320, 262);
+	m_screen->set_visarea(0, 320 - 1, 0, 240 - 1);
+	m_screen->set_screen_update(FUNC(furby_connect_state::screen_update));
 	m_screen->screen_vblank().set(m_maincpu, FUNC(generalplus_gpl16250va_device::vblank));
 
 	SPEAKER(config, "speaker", 2).front();

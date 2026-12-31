@@ -72,6 +72,12 @@ public:
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect) { return m_spg_video->screen_update(screen, bitmap, cliprect); }
 
+	void set_tft_panel_mode(bool enable = true) { m_tft_panel_mode_cfg = enable; }
+	template <typename... T> void set_tft_panel_write_callback(T &&... args) { m_tft_panel_write_cb.set(std::forward<T>(args)...); }
+	u16 tft_show_x() { return m_spg_video->tft_show_x_r(); }
+	u16 tft_show_y() { return m_spg_video->tft_show_y_r(); }
+	bool tft_highres() const { return m_spg_video->tft_highres(); }
+
 	void vblank(int state) { m_spg_video->vblank(state); }
 
 	void set_bootmode(int mode) { m_boot_mode = mode; }
@@ -87,6 +93,9 @@ public:
 protected:
 	using cs_callback_delegate = device_delegate<void (u16, u16, u16, u16, u16)>;
 	using gpio_change_delegate = device_delegate<void (unsigned, u16, u16)>;
+	using tft_panel_write_delegate = device_delegate<void (u16)>;
+
+	void tft_panel_write(u16 data) { m_tft_panel_write_cb(data); }
 
 	generalplus_gpl162xx_base_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, address_map_constructor internal);
 
@@ -492,6 +501,8 @@ private:
 
 	// config/hacks
 	bool m_disable_timebase_interrupts;
+	bool m_tft_panel_mode_cfg;
+	tft_panel_write_delegate m_tft_panel_write_cb;
 	// config registers (external pins)
 	int m_boot_mode; // 2 pins determine boot mode, likely only read at power-on
 };
