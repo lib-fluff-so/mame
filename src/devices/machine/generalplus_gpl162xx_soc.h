@@ -94,6 +94,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 	virtual void device_post_load() override ATTR_COLD;
+	virtual void sound_stream_update(sound_stream &stream) override;
 
 	void base_internal_map(address_map &map) ATTR_COLD;
 	void internal_rom_64kword(address_map &map) ATTR_COLD;
@@ -286,6 +287,17 @@ private:
 	u16 cha_ctrl_r();
 	void cha_ctrl_w(u16 data);
 
+	u16 dac_r(offs_t offset);
+	void dac_w(offs_t offset, u16 data);
+	double dac_service_hz() const;
+	u16 dac_status1_bits() const;
+	u16 dac_irq_bits() const;
+	void dac_update_flags();
+	void dac_reschedule();
+	void dac_tick();
+	TIMER_DEVICE_CALLBACK_MEMBER(dac_tick_cb);
+	void dac_push_sample(int16_t l, int16_t r);
+
 	u16 uart_status_r();
 
 	u16 rtc_ctrl_r();
@@ -392,6 +404,27 @@ private:
 
 	u16 m_cha_ctrl;
 
+	struct dac_chan
+	{
+		u16 ctrl = 0x8000, feilv = 8;
+		u16 fifo[16] = {};
+		unsigned head = 0, count = 0;
+		bool underrun = false;
+		u16 last = 0;
+	};
+	dac_chan m_dac_a, m_dac_b;
+	bool m_dac_next_to_b = false;
+	u16 m_dac_ctrl = 0x000c, m_dac_hpamp = 0x0013, m_dac_iis = 0;
+	int16_t m_dac_last_l = 0, m_dac_last_r = 0;
+	int16_t m_dac_cur[2] = {};
+	int16_t m_dac_ring[2][4096] = {};
+	unsigned m_dac_ring_w[2] = {};
+	unsigned m_dac_ring_rd[2] = {};
+	unsigned m_dac_ring_count[2] = {};
+	double m_dac_audio_phase[2] = {};
+
+	sound_stream *m_dac_stream = nullptr;
+
 	u16 m_dac_pga;
 
 	u16 m_rtc_ctrl;
@@ -452,6 +485,7 @@ private:
 	required_device<timer_device> m_wdog_timer;
 	required_device<timer_device> m_wdog_reset_timer;
 	required_device<timer_device> m_irq6_timer;
+	required_device<timer_device> m_dac_timer;
 
 	required_device<gpl_dma_device> m_gpl_dma;
 	required_device<gpl_timebase_device> m_gpl_timebase;
