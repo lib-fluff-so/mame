@@ -32,6 +32,10 @@ public:
 	void audio_phase_w(offs_t offset, uint16_t data);
 
 protected:
+	static constexpr unsigned MAX_CHANNELS = 32;
+
+	virtual uint32_t channel_count() const { return 16; }
+
 	// sound stream update overrides
 	virtual void sound_stream_update(sound_stream &stream) override;
 
@@ -42,10 +46,19 @@ protected:
 	inline uint32_t get_rampdown_frame_count(const uint32_t channel);
 	inline uint32_t get_envclk_frame_count(const uint32_t channel);
 
+	// Channel mask registers are split into two 16-bit banks: group 0 (0x00..0x1f)
+	// covers channels 0-15 and group 1 (0x20..0x3f) covers channels 16-31.
+	uint32_t channel_mask_get(const uint32_t reg) const { return uint32_t(m_audio_ctrl_regs[reg]) | (uint32_t(m_audio_ctrl_regs[reg + 0x20]) << 16); }
+	void channel_mask_set(const uint32_t reg, const uint32_t value)
+	{
+		m_audio_ctrl_regs[reg] = uint16_t(value);
+		m_audio_ctrl_regs[reg + 0x20] = uint16_t(value >> 16);
+	}
+
 	// Audio getters
-	bool get_channel_enable(const offs_t channel) const { return m_audio_ctrl_regs[AUDIO_CHANNEL_ENABLE] & (1 << channel); }
-	bool get_channel_status(const offs_t channel) const { return m_audio_ctrl_regs[AUDIO_CHANNEL_STATUS] & (1 << channel); }
-	bool get_manual_envelope_enable(const offs_t channel) const { return m_audio_ctrl_regs[AUDIO_CHANNEL_ENV_MODE] & (1 << channel); }
+	bool get_channel_enable(const offs_t channel) const { return (channel_mask_get(AUDIO_CHANNEL_ENABLE) >> channel) & 1; }
+	bool get_channel_status(const offs_t channel) const { return (channel_mask_get(AUDIO_CHANNEL_STATUS) >> channel) & 1; }
+	bool get_manual_envelope_enable(const offs_t channel) const { return (channel_mask_get(AUDIO_CHANNEL_ENV_MODE) >> channel) & 1; }
 	bool get_auto_envelope_enable(const offs_t channel) const { return !get_manual_envelope_enable(channel); }
 	uint32_t get_envelope_clock(const offs_t channel) const;
 	uint16_t get_vol_sel() const { return (m_audio_ctrl_regs[AUDIO_CONTROL] & AUDIO_CONTROL_VOLSEL_MASK) >> AUDIO_CONTROL_VOLSEL_SHIFT; }
@@ -211,7 +224,7 @@ protected:
 		AUDIO_PHASE_TIME_STEP_MASK  = 0xe000,
 		AUDIO_PHASE_TIME_STEP_SHIFT = 13,
 
-		AUDIO_CHAN_OFFSET_MASK      = 0xf0f,
+		AUDIO_CHAN_OFFSET_MASK      = 0x00f,
 	};
 
 	enum // at audio write offset 0x400 in spg2xx
@@ -359,22 +372,22 @@ protected:
 	uint16_t m_audio_regs[0x200];
 	uint16_t m_audio_phase_regs[0x200];
 	uint16_t m_audio_ctrl_regs[0x400];
-	uint8_t m_sample_shift[16];
-	uint32_t m_sample_count[16];
-	double m_channel_rate[16];
-	double m_channel_rate_accum[16];
-	uint32_t m_rampdown_frame[16];
-	uint32_t m_envclk_frame[16];
-	uint32_t m_envelope_addr[16];
+	uint8_t m_sample_shift[MAX_CHANNELS];
+	uint32_t m_sample_count[MAX_CHANNELS];
+	double m_channel_rate[MAX_CHANNELS];
+	double m_channel_rate_accum[MAX_CHANNELS];
+	uint32_t m_rampdown_frame[MAX_CHANNELS];
+	uint32_t m_envclk_frame[MAX_CHANNELS];
+	uint32_t m_envelope_addr[MAX_CHANNELS];
 	int m_channel_debug;
 	uint16_t m_audio_curr_beat_base_count;
 
 	emu_timer *m_audio_beat;
-	emu_timer *m_channel_irq[16];
+	emu_timer *m_channel_irq[MAX_CHANNELS];
 
 	sound_stream *m_stream;
-	ima_adpcm_state m_adpcm[16];
-	adpcm36_state m_adpcm36_state[16];
+	ima_adpcm_state m_adpcm[MAX_CHANNELS];
+	adpcm36_state m_adpcm36_state[MAX_CHANNELS];
 
 	static const uint32_t s_rampdown_frame_counts[8];
 	static const uint32_t s_envclk_frame_counts[16];
@@ -408,6 +421,9 @@ public:
 	void control_w(offs_t offset, uint16_t data);
 
 	virtual void device_start() override ATTR_COLD;
+
+protected:
+	virtual uint32_t channel_count() const override { return 32; }
 
 private:
 	uint16_t control_group16_r(uint8_t group, uint8_t offset);
