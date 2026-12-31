@@ -176,7 +176,13 @@ private:
 	u16 sys_ctrl_r();
 	void sys_ctrl_w(u16 data);
 
+	u16 clock_ctrl_r();
 	void clock_ctrl_w(u16 data);
+	u16 cs_ctrl_r(offs_t offset);
+	void cs_ctrl_w(offs_t offset, u16 data);
+	u16 raw_war_r();
+	void raw_war_w(u16 data);
+	void mcs0_page_w(u16 data);
 	u16 clk_ctrl0_r();
 	void clk_ctrl0_w(u16 data);
 
@@ -298,6 +304,9 @@ private:
 	u16 m_sys_ctrl;
 	u16 m_clock_ctrl;
 	u16 m_cache_ctrl;
+	u16 m_782x[5];
+	u16 m_782d;
+	u16 m_7835;
 
 	u16 m_int_priority_1;
 	u16 m_int_priority_2;

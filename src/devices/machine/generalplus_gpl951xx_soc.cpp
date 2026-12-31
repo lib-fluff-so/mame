@@ -370,7 +370,7 @@ void generalplus_gpl951xx_device::byte_swap_w(u16 data)
 {
 	// words read from ROM are written here during the checksum routine in RAM, and must
 	// be shifted for the checksum to pass.
-	m_byteswap = ((data & 0xff00) >> 8) | ((data & 0x00ff) << 8);
+	m_byteswap = data >> 8;
 }
 
 void generalplus_gpl951xx_device::device_start()
@@ -416,6 +416,9 @@ void generalplus_gpl951xx_device::device_start()
 	save_item(NAME(m_wdog_reset_kind));
 	save_item(NAME(m_sys_ctrl));
 	save_item(NAME(m_clock_ctrl));
+	save_item(NAME(m_782x));
+	save_item(NAME(m_782d));
+	save_item(NAME(m_7835));
 	save_item(NAME(m_cache_ctrl));
 	save_item(NAME(m_int_priority_1));
 	save_item(NAME(m_int_priority_2));
@@ -469,6 +472,10 @@ void generalplus_gpl951xx_device::device_reset()
 	m_sys_ctrl = 0;
 	m_clock_ctrl = 0;
 	m_cache_ctrl = 0;
+	for (int i = 0; i < 5; i++)
+		m_782x[i] = 0;
+	m_782d = 0;
+	m_7835 = 0;
 	m_int_priority_1 = 0;
 	m_int_priority_2 = 0;
 	m_int_priority_3 = 0;
@@ -1377,10 +1384,41 @@ void generalplus_gpl951xx_device::sys_ctrl_w(u16 data)
 	m_sys_ctrl = data;
 }
 
+u16 generalplus_gpl951xx_device::clock_ctrl_r()
+{
+	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::clock_ctrl_r\n", machine().describe_context());
+	return m_clock_ctrl;
+}
+
 void generalplus_gpl951xx_device::clock_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::clock_ctrl_w %04x\n", machine().describe_context(), data);
 	m_clock_ctrl = data;
+}
+
+u16 generalplus_gpl951xx_device::cs_ctrl_r(offs_t offset)
+{
+	return m_782x[offset];
+}
+
+void generalplus_gpl951xx_device::cs_ctrl_w(offs_t offset, u16 data)
+{
+	m_782x[offset] = data;
+}
+
+u16 generalplus_gpl951xx_device::raw_war_r()
+{
+	return m_782d;
+}
+
+void generalplus_gpl951xx_device::raw_war_w(u16 data)
+{
+	m_782d = data;
+}
+
+void generalplus_gpl951xx_device::mcs0_page_w(u16 data)
+{
+	m_7835 = data;
 }
 
 u16 generalplus_gpl951xx_device::clk_ctrl0_r()
@@ -1781,7 +1819,7 @@ void generalplus_gpl951xx_device::add_port(address_map &map, u32 base)
 
 void generalplus_gpl951xx_device::gpspi_direct_internal_map(address_map &map)
 {
-	map(0x000000, 0x0027ff).ram().share("mainram");
+	map(0x000000, 0x006fff).ram().share("mainram");
 
 	map(0x007000, 0x007007).rw(m_spg_video, FUNC(gcm394_base_video_device::tmap2_regs_r), FUNC(gcm394_base_video_device::tmap2_regs_w)); // 7000 - Tx3_X_Position
 
@@ -1890,7 +1928,10 @@ void generalplus_gpl951xx_device::gpspi_direct_internal_map(address_map &map)
 	map(0x007804, 0x007804).rw(FUNC(generalplus_gpl951xx_device::clk_ctrl0_r), FUNC(generalplus_gpl951xx_device::clk_ctrl0_w)); // 7804 - CLK_Ctrl0
 	// 7805 - CLK_Ctrl1
 	map(0x007806, 0x007806).rw(FUNC(generalplus_gpl951xx_device::watchdog_flags_r), FUNC(generalplus_gpl951xx_device::watchdog_flags_w)); // 7806 - Reset_Flag
-	map(0x007807, 0x007807).w(FUNC(generalplus_gpl951xx_device::clock_ctrl_w)); // 7807 - Clock_Ctrl
+	map(0x007807, 0x007807).rw(FUNC(generalplus_gpl951xx_device::clock_ctrl_r), FUNC(generalplus_gpl951xx_device::clock_ctrl_w)); // 7807 - Clock_Ctrl
+	map(0x007820, 0x007824).rw(FUNC(generalplus_gpl951xx_device::cs_ctrl_r), FUNC(generalplus_gpl951xx_device::cs_ctrl_w)); // 7820 - CS Memory Device Control
+	map(0x00782d, 0x00782d).rw(FUNC(generalplus_gpl951xx_device::raw_war_r), FUNC(generalplus_gpl951xx_device::raw_war_w)); // 782d
+	map(0x007835, 0x007835).w(FUNC(generalplus_gpl951xx_device::mcs0_page_w)); // 7835
 	// 7808 - LVR_Ctrl
 	map(0x007809, 0x007809).w(FUNC(generalplus_gpl951xx_device::pm_ctrl_w)); // 7809 - PM_Ctrl
 	map(0x00780a, 0x00780a).rw(FUNC(generalplus_gpl951xx_device::watchdog_ctrl_r), FUNC(generalplus_gpl951xx_device::watchdog_ctrl_w)); // 780a - Watchdog_Ctrl
