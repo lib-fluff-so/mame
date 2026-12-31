@@ -29,6 +29,7 @@ public:
 	void gpl16218b_rom(machine_config &config) ATTR_COLD;
 	void gpl16230a_rom(machine_config &config) ATTR_COLD;
 	void gpl16220a_rom(machine_config &config) ATTR_COLD;
+	void gpl16220a_rom_alt_irq(machine_config &config) ATTR_COLD;
 
 private:
 	void common_config(machine_config &config) ATTR_COLD;
@@ -154,6 +155,12 @@ void gpl162xx_rom_base_state::gpl16220a_rom(machine_config &config)
 {
 	GPL16220A(config, m_maincpu, 96000000, m_screen);
 	common_config(config);
+}
+
+void gpl162xx_rom_base_state::gpl16220a_rom_alt_irq(machine_config &config)
+{
+	gpl16220a_rom(config);
+	m_maincpu->set_alt_periodic_irq(true);
 }
 
 void gpl162xx_rom_base_state::gpl16230a_rom(machine_config &config)
@@ -955,7 +962,7 @@ CONS( 202?, tfmat,    0, 0, base,  base,  gpl162xx_rom_base_state,   empty_init,
 // ----------------------------------------------------
 
 // uses a barcode card scanner device with custom cards
-CONS( 200?, dressmtv, 0, 0, gpl16220a_rom, dressmtv, gpl162xx_rom_base_state, empty_init, "Takara Tomy", "Disney Princess Dress Mania TV (Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 200?, dressmtv, 0, 0, gpl16220a_rom_alt_irq, dressmtv, gpl162xx_rom_base_state, empty_init, "Takara Tomy", "Disney Princess Dress Mania TV (Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
 // skip the call at 6d47a to get it to show something
 CONS( 2008, fpsport, 0, 0, gpl16220a_rom, base, gpl162xx_rom_base_state, empty_init, "Fisher-Price", "3-in-1 Smart Sports! (US)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
