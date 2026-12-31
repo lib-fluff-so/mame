@@ -35,6 +35,8 @@ public:
 	void pixlstar(machine_config &config) ATTR_COLD;
 	void flufflav(machine_config &config) ATTR_COLD;
 	void puni(machine_config &config) ATTR_COLD;
+	void punirune(machine_config &config) ATTR_COLD;
+	void punifrnd(machine_config &config) ATTR_COLD;
 	void bubltea(machine_config &config) ATTR_COLD;
 	void dsgnpal(machine_config &config) ATTR_COLD;
 	void bftetris(machine_config &config) ATTR_COLD;
@@ -80,6 +82,17 @@ template <u8 Port>
 u16 generalplus_gpl951xx_game_state::port_r()
 {
 	u16 data = m_io[Port]->read();
+	if constexpr (Port == 1)
+	{
+		if (m_maincpu->key_matrix_mode())
+		{
+			// The "approach" line is asserted whenever any of the four pet
+			// keys is held, without a separate input.
+			data &= ~0x0020;
+			if ((data & 0x001e) != 0x001e)
+				data |= 0x0020;
+		}
+	}
 	logerror("Port %c Read: %04x\n", 'A'+Port, data);
 	return data;
 }
@@ -234,10 +247,31 @@ INPUT_PORTS_END
 static INPUT_PORTS_START( puni )
 	PORT_INCLUDE(base)
 
+	// Punirunes key matrix: Port B bits 1..4 (Pet 1..4), bit 5 is the
+	// approach line asserted by the pet keys, and Port F bits 13..15 are
+	// the C, A and B buttons, active low.
+	PORT_MODIFY("IN1")
+	PORT_BIT( 0x0002, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_UP) PORT_NAME("Pet 1")
+	PORT_BIT( 0x0004, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_DOWN) PORT_NAME("Pet 2")
+	PORT_BIT( 0x0008, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LEFT) PORT_NAME("Pet 3")
+	PORT_BIT( 0x0010, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Pet 4")
+	PORT_BIT( 0x0020, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_NAME("Approach (auto)")
+
 	PORT_MODIFY("IN5")
-	PORT_BIT( 0x2000, IP_ACTIVE_LOW, IPT_BUTTON1 )
-	PORT_BIT( 0x4000, IP_ACTIVE_LOW, IPT_BUTTON2 )
-	PORT_BIT( 0x8000, IP_ACTIVE_LOW, IPT_BUTTON3 )
+	PORT_BIT( 0x2000, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LSHIFT) PORT_CODE(KEYCODE_RSHIFT) PORT_NAME("C")
+	PORT_BIT( 0x4000, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LALT) PORT_CODE(KEYCODE_RALT) PORT_NAME("A")
+	PORT_BIT( 0x8000, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LCONTROL) PORT_CODE(KEYCODE_RCONTROL) PORT_NAME("B")
+INPUT_PORTS_END
+
+static INPUT_PORTS_START( punifrnd )
+	PORT_INCLUDE( puni )
+
+	// Punitomo Tsuushin also scans the pet keys on Port C bits 9..12.
+	PORT_MODIFY("IN2")
+	PORT_BIT( 0x0200, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_UP) PORT_NAME("Pet 1")
+	PORT_BIT( 0x0400, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_DOWN) PORT_NAME("Pet 2")
+	PORT_BIT( 0x0800, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LEFT) PORT_NAME("Pet 3")
+	PORT_BIT( 0x1000, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Pet 4")
 INPUT_PORTS_END
 
 static INPUT_PORTS_START( segapet1 )
@@ -282,16 +316,71 @@ INPUT_PORTS_END
 static INPUT_PORTS_START( dsgnpal )
 	PORT_INCLUDE(base)
 
+	// dsgnpal scans eight pulled-up key lines: Port B bits 1..7 and Port F bit 8.
 	PORT_MODIFY("IN1")
-	PORT_BIT( 0x0001, IP_ACTIVE_LOW, IPT_BUTTON1 )
-	PORT_BIT( 0x0002, IP_ACTIVE_LOW, IPT_BUTTON2 )
-	PORT_BIT( 0x0004, IP_ACTIVE_LOW, IPT_BUTTON3 )
-	PORT_BIT( 0x0008, IP_ACTIVE_LOW, IPT_BUTTON4 )
-	PORT_BIT( 0x0010, IP_ACTIVE_LOW, IPT_BUTTON5 )
-	PORT_BIT( 0x0020, IP_ACTIVE_LOW, IPT_BUTTON6 )
+	PORT_BIT( 0x0002, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_UP)    PORT_NAME("Up (Big Button)")
+	PORT_BIT( 0x0004, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_DOWN)  PORT_NAME("Down (Small Button)")
+	PORT_BIT( 0x0008, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Right")
+	PORT_BIT( 0x0010, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_LEFT)  PORT_NAME("Left")
+	PORT_BIT( 0x0020, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_5) PORT_NAME("Key 5")
+	PORT_BIT( 0x0040, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_6) PORT_NAME("Key 6")
+	PORT_BIT( 0x0080, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_7) PORT_NAME("Key 7")
+
+	PORT_MODIFY("IN5")
+	PORT_BIT( 0x0100, IP_ACTIVE_LOW, IPT_OTHER ) PORT_CODE(KEYCODE_8) PORT_NAME("Key 8")
 
 	PORT_MODIFY("ADC5")
 	PORT_BIT( 0xffff, IP_ACTIVE_LOW, IPT_UNKNOWN )
+INPUT_PORTS_END
+
+static INPUT_PORTS_START( wiwcs )
+	PORT_INCLUDE( bfmpac )
+
+	// wiwcs scans Port C (0x7870). The key scanner uses bits 0, 1, 4..7, 13, 14
+	// and latches rising edges. Bit 12 is the active-low power sense and must
+	// stay high for the unit to power on.
+	PORT_MODIFY("IN2")
+	PORT_BIT( 0x0001, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_1) PORT_NAME("Enter")
+	PORT_BIT( 0x0002, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_2) PORT_NAME("Volume")
+	PORT_BIT( 0x0004, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_3) PORT_NAME("Port C bit 2")
+	PORT_BIT( 0x0008, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_4) PORT_NAME("Port C bit 3")
+	PORT_BIT( 0x0010, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_5) PORT_NAME("Right")
+	PORT_BIT( 0x0020, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_6) PORT_NAME("Left")
+	PORT_BIT( 0x0040, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_7) PORT_NAME("Down")
+	PORT_BIT( 0x0080, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_8) PORT_NAME("Up")
+	PORT_BIT( 0x0100, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_9) PORT_NAME("Port C bit 8")
+	PORT_BIT( 0x0200, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_0) PORT_NAME("Port C bit 9")
+	PORT_BIT( 0x0400, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_Q) PORT_NAME("Port C bit 10")
+	PORT_BIT( 0x0800, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_W) PORT_NAME("Port C bit 11")
+	PORT_BIT( 0x1000, IP_ACTIVE_LOW,  IPT_OTHER ) PORT_CODE(KEYCODE_E) PORT_NAME("Power")
+	PORT_BIT( 0x2000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_R) PORT_NAME("Backspace")
+	PORT_BIT( 0x4000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_T) PORT_NAME("Toolbar")
+	PORT_BIT( 0x8000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_Y) PORT_NAME("Port C bit 15")
+INPUT_PORTS_END
+
+static INPUT_PORTS_START( smkcatch )
+	PORT_INCLUDE(base)
+
+	// smkcatch key scanner F_07C394: Port A bits 1..4, Port B bits 0, 1, 7,
+	// Port E bit 6 and Port F bits 13..15.
+	PORT_MODIFY("IN0")
+	PORT_BIT( 0x0002, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_1) PORT_CODE(KEYCODE_UP)    PORT_NAME("Port A bit 1")
+	PORT_BIT( 0x0004, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_2) PORT_CODE(KEYCODE_DOWN)  PORT_NAME("Port A bit 2")
+	PORT_BIT( 0x0008, IP_ACTIVE_LOW,  IPT_OTHER ) PORT_CODE(KEYCODE_3) PORT_CODE(KEYCODE_LEFT)  PORT_NAME("Port A bit 3")
+	PORT_BIT( 0x0010, IP_ACTIVE_LOW,  IPT_OTHER ) PORT_CODE(KEYCODE_4) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Port A bit 4")
+
+	PORT_MODIFY("IN1")
+	PORT_BIT( 0x0001, IP_ACTIVE_LOW,  IPT_OTHER ) PORT_CODE(KEYCODE_5) PORT_NAME("Port B bit 0")
+	PORT_BIT( 0x0002, IP_ACTIVE_LOW,  IPT_OTHER ) PORT_CODE(KEYCODE_6) PORT_NAME("Port B bit 1")
+	PORT_BIT( 0x0080, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_7) PORT_NAME("Port B bit 7")
+
+	PORT_MODIFY("IN4")
+	PORT_BIT( 0x0040, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_8) PORT_NAME("Port E bit 6")
+
+	PORT_MODIFY("IN5")
+	PORT_BIT( 0x2000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_9) PORT_NAME("Port F bit 13")
+	PORT_BIT( 0x4000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_0) PORT_NAME("Port F bit 14")
+	PORT_BIT( 0x8000, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_CODE(KEYCODE_Q) PORT_NAME("Port F bit 15")
 INPUT_PORTS_END
 
 void generalplus_gpl951xx_game_state::spi_reset(u8 data)
@@ -369,6 +458,8 @@ void generalplus_gpl951xx_game_state::gpl951xx(machine_config &config)
 void generalplus_gpl951xx_game_state::bfpacman(machine_config &config)
 {
 	gpl951xx(config);
+	// 20Hz gives the correct game speed and working inputs in the Basic Fun titles
+	m_screen->set_refresh_hz(20);
 	m_genspi->set_jedec_manufacturer(0xc8);
 	m_genspi->set_jedec_memtype(0x40);
 	m_genspi->set_jedec_capacity(0x14);
@@ -377,6 +468,7 @@ void generalplus_gpl951xx_game_state::bfpacman(machine_config &config)
 void generalplus_gpl951xx_game_state::fixitflx(machine_config &config)
 {
 	gpl951xx(config);
+	m_screen->set_refresh_hz(20);
 	m_genspi->set_jedec_manufacturer(0xc8);
 	m_genspi->set_jedec_memtype(0x40);
 	m_genspi->set_jedec_capacity(0x15);
@@ -385,6 +477,7 @@ void generalplus_gpl951xx_game_state::fixitflx(machine_config &config)
 void generalplus_gpl951xx_game_state::wiwcs(machine_config &config)
 {
 	gpl951xx(config);
+	m_screen->set_refresh_hz(20);
 	m_genspi->set_jedec_manufacturer(0xc8);
 	m_genspi->set_jedec_memtype(0x40);
 	m_genspi->set_jedec_capacity(0x17);
@@ -430,6 +523,24 @@ void generalplus_gpl951xx_game_state::puni(machine_config &config)
 	dsgnpal(config);
 	m_screen->set_visarea(0, 128-1, 0, 128-1);
 	m_screen->set_physical_aspect(1, 1);
+}
+
+void generalplus_gpl951xx_game_state::punirune(machine_config &config)
+{
+	dsgnpal(config);
+	m_screen->set_refresh_hz(60);
+	// The Punirunes LCD is 128x128; the rest of the PPU output is overscan the
+	// game uses as scratch memory. 32 lines of vblank are needed for timing.
+	m_screen->set_size(128, 160);
+	m_screen->set_visarea(0, 128-1, 0, 128-1);
+	m_screen->set_physical_aspect(1, 1);
+	m_maincpu->set_key_matrix_mode(true);
+}
+
+void generalplus_gpl951xx_game_state::punifrnd(machine_config &config)
+{
+	punirune(config);
+	m_maincpu->set_key_matrix_punifrnd(true);
 }
 
 void generalplus_gpl951xx_game_state::bubltea(machine_config &config)
@@ -705,33 +816,33 @@ void generalplus_gpl951xx_game_state::init_pink218()
 
 } // anonymous namespace
 
-CONS(2017, fixitflx, 0, 0, fixitflx, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Fix It Felix Jr. (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2018, wiwcs,    0, 0, wiwcs,    bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Where in the World Is Carmen Sandiego? (handheld)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2018, bfpacman, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Pac-Man (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2017, bfmpac,   0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Ms. Pac-Man (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2017, bfgalaga, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Galaga (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2018, bfdigdug, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Dig Dug (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2019, bfspyhnt, 0, 0, fixitflx, bfspyhnt, generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Spy Hunter (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2017, fixitflx, 0, 0, fixitflx, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Fix It Felix Jr. (mini arcade)", MACHINE_NOT_WORKING)
+CONS(2018, wiwcs,    0, 0, wiwcs,    wiwcs,    generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Where in the World Is Carmen Sandiego? (handheld)", MACHINE_NOT_WORKING)
+CONS(2018, bfpacman, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Pac-Man (mini arcade)", MACHINE_NOT_WORKING)
+CONS(2017, bfmpac,   0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Ms. Pac-Man (mini arcade)", MACHINE_NOT_WORKING)
+CONS(2017, bfgalaga, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Galaga (mini arcade)", MACHINE_NOT_WORKING)
+CONS(2018, bfdigdug, 0, 0, bfpacman, bfmpac,   generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Dig Dug (mini arcade)", MACHINE_NOT_WORKING)
+CONS(2019, bfspyhnt, 0, 0, fixitflx, bfspyhnt, generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Spy Hunter (mini arcade)", MACHINE_NOT_WORKING)
 CONS(2020, bftetris, 0, 0, bftetris, bfspyhnt, generalplus_gpl951xx_game_state, init_fif, "Basic Fun", "Tetris (mini arcade)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
 
 // games below use GPL95101 series chips, which might be different but are definitely unSP2.0 chips that run from SPI directly
 
 // unclear if colour matches, but there are multiple generations of these at least
 // uses PUNIRUNZU_MAIN_V3 pcb
-CONS(2021, punirune,  0,        0, puni, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_V3, pastel blue, Europe)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2021, punirune,  0,        0, punirune, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_V3, pastel blue, Europe)", MACHINE_IMPERFECT_SOUND)
 
 // looks similar to above, but has HXR-1 instead of the usual markings on the PCB
-CONS(2021, punirunea, punirune, 0, puni, bfspyhnt, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (HXR-1 PCB)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2021, punirunea, punirune, 0, punirune, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (HXR-1 PCB)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
 
 // the case on these looks like the European release, including English title logo.  CPU is a glob, PUNIRUNZU_MAIN_DICE_V1 on PCB
-CONS(2021, punij1m,  punirune, 0, puni, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_DICE_V1, mint/pink, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
-CONS(2021, punij1pu, punirune, 0, puni, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_DICE_V1, purple, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2021, punij1m,  punirune, 0, punirune, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_DICE_V1, mint/pink, Japan)", MACHINE_IMPERFECT_SOUND)
+CONS(2021, punij1pu, punirune, 0, punirune, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_DICE_V1, purple, Japan)", MACHINE_IMPERFECT_SOUND)
 
 // the case on these is similar to the above, but the text is in Japanese, uses PUNIRUNZU_MAIN_V2 on pcb
-CONS(2021, punij2pk, punirune, 0, puni, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_V2, pink, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2021, punij2pk, punirune, 0, punirune, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes (PUNIRUNZU_MAIN_V2, pink, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
 
 // has a link feature
-CONS(2021, punifrnd, 0,        0, puni, puni, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes Punitomo Tsuushin (hot pink, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
+CONS(2021, punifrnd, 0,        0, punifrnd, punifrnd, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes Punitomo Tsuushin (hot pink, Japan)", MACHINE_IMPERFECT_SOUND)
 
 CONS(2021, punistar, 0,        0, puni, base, generalplus_gpl951xx_game_state, empty_init, "Takara Tomy", "Punirunes Punistarz (pink, Japan)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND)
 
@@ -763,7 +874,7 @@ CONS(2021, pokemech, 0,        0, poke, bfspyhnt, generalplus_gpl951xx_game_stat
 
 // 2020 (device) / 2021 (box) version of Sumikko Gurashi a cloud shaped device
 // Sumikko Gurashi - Sumikko Catch (すみっコぐらし すみっコキャッチ)
-CONS( 2021, smkcatch, 0, 0, puni, bfmpac, generalplus_gpl951xx_game_state, empty_init,  "San-X / Tomy", "Sumikko Gurashi - Sumikko Catch (Japan)", MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
+CONS( 2021, smkcatch, 0, 0, puni, smkcatch, generalplus_gpl951xx_game_state, empty_init,  "San-X / Tomy", "Sumikko Gurashi - Sumikko Catch (Japan)", MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
 // or Sumikko Gurashi - Sumikko Catch DX (すみっコぐらし すみっコキャッチDX) = Sumikko Catch with pouch and strap
 
 // is there a subtitle for this one? it's different to the others

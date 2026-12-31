@@ -42,6 +42,7 @@ public:
 	// and the key change controller watches the matrix lines.
 	void set_key_matrix_mode(bool enabled = true) { m_key_matrix_mode = enabled; }
 	void set_key_matrix_punifrnd(bool enabled = true) { m_key_matrix_punifrnd = enabled; }
+	bool key_matrix_mode() const { return m_key_matrix_mode; }
 
 	auto spi_out() { return m_spi_out.bind(); }
 	auto spi_out_cmd() { return m_spi_out_cmd.bind(); }
