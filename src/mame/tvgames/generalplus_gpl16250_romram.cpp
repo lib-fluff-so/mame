@@ -118,6 +118,15 @@ static INPUT_PORTS_START( jak_s500 )
 	PORT_DIPSETTING(      0x0000, DEF_STR( On ) )
 INPUT_PORTS_END
 
+static INPUT_PORTS_START( jak_motion )
+	PORT_INCLUDE( jak_s500 )
+
+	// JAKKS TV Motion Game controller accelerometer tilt
+	PORT_START("ACCEL")
+	PORT_BIT( 0x0001, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_NAME("Tilt Left") PORT_CODE(KEYCODE_A)
+	PORT_BIT( 0x0002, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_NAME("Tilt Right") PORT_CODE(KEYCODE_D)
+INPUT_PORTS_END
+
 static INPUT_PORTS_START( paccon ) // for Test Mode hold buttons 1+2 until the screen starts changing colours (happens after the copyright display)
 	PORT_START("IN0")
 	PORT_BIT( 0x0001, IP_ACTIVE_LOW, IPT_UNUSED ) // PAL/NTSC flag
@@ -280,6 +289,9 @@ static INPUT_PORTS_START( jak_ths )
 	PORT_DIPNAME( 0x8000, 0x8000, DEF_STR( Unknown ) )
 	PORT_DIPSETTING(      0x8000, DEF_STR( Off ) )
 	PORT_DIPSETTING(      0x0000, DEF_STR( On ) )
+	PORT_START("ACCEL")
+	PORT_BIT( 0x0001, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_NAME("Tilt Left") PORT_CODE(KEYCODE_A)
+	PORT_BIT( 0x0002, IP_ACTIVE_HIGH, IPT_OTHER ) PORT_NAME("Tilt Right") PORT_CODE(KEYCODE_D)
 INPUT_PORTS_END
 
 u16 wrlshunt_game_state::cs0_r(offs_t offset)
@@ -441,6 +453,89 @@ void jak_s500_game_state::machine_reset()
 }
 
 
+TIMER_DEVICE_CALLBACK_MEMBER(jak_motion_game_state::accel_tick)
+{
+	const u16 tilt = m_accel_io->read();
+	double x = 0.0;
+	if (tilt & 0x0001)
+		x -= 1.0; // A = tilt left
+	if (tilt & 0x0002)
+		x += 1.0; // D = tilt right
+	m_accel->set_gravity(x, 0.0, 1.0);
+}
+
+void jak_motion_game_state::accel_update_cs()
+{
+	const u16 bit = 0x0008; // PB3 = accelerometer chip select
+	const u16 out = (m_accel_portb_attr & m_accel_portb_buf) | (~m_accel_portb_attr & ~m_accel_portb_buf);
+	const bool cs_low = ((m_accel_portb_dir & bit) != 0) && ((out & bit) == 0);
+	if (cs_low != m_accel_cs)
+	{
+		m_accel_cs = cs_low;
+		m_accel->cs_w(cs_low ? 0 : 1);
+	}
+}
+
+void jak_motion_game_state::spi_out(u8 data)
+{
+	u8 miso = 0xff;
+	if (m_accel_cs)
+		miso = m_accel->transfer(data);
+	m_maincpu->recieve_spi_fifo_data(miso);
+}
+
+void jak_motion_game_state::machine_start()
+{
+	jak_s500_game_state::machine_start();
+
+	save_item(NAME(m_accel_portb_buf));
+	save_item(NAME(m_accel_portb_dir));
+	save_item(NAME(m_accel_portb_attr));
+	save_item(NAME(m_accel_cs));
+	m_accel_portb_buf = 0;
+	m_accel_portb_dir = 0;
+	m_accel_portb_attr = 0;
+	m_accel_cs = false;
+
+	address_space &program = m_maincpu->space(AS_PROGRAM);
+	m_accel_portb_write_tap = program.install_write_tap(
+		0x7868, 0x786b, "jak_motion_accel_portb",
+		[this](offs_t offset, u16 &data, u16 mem_mask)
+		{
+			if (offset == 0x7868 || offset == 0x7869)
+				m_accel_portb_buf = data;
+			else if (offset == 0x786a)
+				m_accel_portb_dir = data;
+			else if (offset == 0x786b)
+				m_accel_portb_attr = data;
+			accel_update_cs();
+		});
+}
+
+void jak_motion_game_state::machine_reset()
+{
+	jak_s500_game_state::machine_reset();
+	m_accel_portb_buf = 0;
+	m_accel_portb_dir = 0;
+	m_accel_portb_attr = 0;
+	m_accel_cs = false;
+	m_accel->cs_w(1);
+}
+
+void jak_motion_game_state::motion_config(machine_config &config)
+{
+	BMA150(config, m_accel);
+	TIMER(config, m_accel_timer).configure_periodic(FUNC(jak_motion_game_state::accel_tick), attotime::from_hz(60));
+	m_maincpu->spi_out().set(FUNC(jak_motion_game_state::spi_out));
+}
+
+void jak_motion_game_state::gpl16250va_romram_motion(machine_config &config)
+{
+	gpl16250va_romram(config);
+	motion_config(config);
+}
+
+
 void lazertag_game_state::machine_reset()
 {
 	jak_s500_game_state::machine_reset();
@@ -454,14 +549,9 @@ void paccon_game_state::machine_reset()
 
 void jak_pf_game_state::machine_reset()
 {
-	jak_s500_game_state::machine_reset();
+	jak_motion_game_state::machine_reset();
 	m_maincpu->space(AS_PROGRAM).install_read_handler(0x0001, 0x0001, read16smo_delegate(*this, FUNC(jak_pf_game_state::jak_pf_speedup_hack_r)));
 	m_maincpu->space(AS_PROGRAM).install_read_handler(0x13dd, 0x13dd, read16smo_delegate(*this, FUNC(jak_pf_game_state::jak_pf_speedup_hack2_r)));
-}
-
-void jak_prft_game_state::machine_reset()
-{
-	jak_s500_game_state::machine_reset();
 }
 
 
@@ -653,16 +743,16 @@ ROM_END
 CONS( 2012, paccon, 0, 0, gpl16250va_romram, paccon, paccon_game_state, init_wrlshunt, "Bandai", "Pac-Man Connect & Play (Feb 14 2012 10:46:23)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
 
-CONS( 2009, jak_swcl, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Star Wars: The Clone Wars - Republic Squadron (JAKKS Pacific TV Motion Game) (May 6 2009 12:53:31)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
-CONS( 2009, jak_s500, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "SpongeBob SquarePants Bikini Bottom 500 (JAKKS Pacific TV Motion Game) (Apr 16 2009 15:11:17)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
-CONS( 2009, jak_smwm, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Spider-Man Web Master (JAKKS Pacific TV Motion Game) (Apr 23 2009 17:10:04)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
-CONS( 2010, jak_pf,   0, 0, gpl16250va_romram, jak_s500, jak_pf_game_state,   init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Phineas and Ferb: Best Game Ever! (JAKKS Pacific TV Motion Game) (Sep 16 2009 17:36:00)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND ) // build date is 2009, but onscreen display is 2010
-CONS( 2009, jak_totm, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Toy Story: Toys on the Move (JAKKS Pacific TV Motion Game) (Dec 24 2009 17:34:29)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND ) // Toys on the Move has ISSI 404A
+CONS( 2009, jak_swcl, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Star Wars: The Clone Wars - Republic Squadron (JAKKS Pacific TV Motion Game) (May 6 2009 12:53:31)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2009, jak_s500, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "SpongeBob SquarePants Bikini Bottom 500 (JAKKS Pacific TV Motion Game) (Apr 16 2009 15:11:17)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2009, jak_smwm, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Spider-Man Web Master (JAKKS Pacific TV Motion Game) (Apr 23 2009 17:10:04)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2010, jak_pf,   0, 0, gpl16250va_romram_motion, jak_motion, jak_pf_game_state,   init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Phineas and Ferb: Best Game Ever! (JAKKS Pacific TV Motion Game) (Sep 16 2009 17:36:00)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND ) // build date is 2009, but onscreen display is 2010
+CONS( 2009, jak_totm, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / HotGen Ltd.", "Toy Story: Toys on the Move (JAKKS Pacific TV Motion Game) (Dec 24 2009 17:34:29)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND ) // Toys on the Move has ISSI 404A
 
-CONS( 2009, jak_prft, 0, 0, gpl16250va_romram, jak_s500, jak_prft_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / Santa Cruz Games", "Power Rangers: Force in Time (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
-CONS( 2009, jak_tink, 0, 0, gpl16250va_romram, jak_s500, jak_prft_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / Santa Cruz Games", "Tinker Bell and the Lost Treasure (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2009, jak_prft, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / Santa Cruz Games", "Power Rangers: Force in Time (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2009, jak_tink, 0, 0, gpl16250va_romram_motion, jak_motion, jak_motion_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / Santa Cruz Games", "Tinker Bell and the Lost Treasure (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
-CONS( 2009, jak_ths,  0, 0, gpl16250va_romram, jak_ths,  jak_s500_game_state, init_ths,      "JAKKS Pacific, Inc. / Super Happy Fun Fun", "Triple Header Sports (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
+CONS( 2009, jak_ths,  0, 0, gpl16250va_romram_motion, jak_ths,  jak_motion_game_state, init_ths,      "JAKKS Pacific, Inc. / Super Happy Fun Fun", "Triple Header Sports (JAKKS Pacific TV Motion Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
 CONS( 2011, jak_sinv, 0, 0, gpl16250va_romram, jak_s500, jak_s500_game_state, init_wrlshunt, "JAKKS Pacific, Inc. / Code Mystics", "Retro Arcade featuring Space Invaders (JAKKS Pacific TV Game)", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_SOUND )
 
@@ -675,7 +765,7 @@ CONS( 2011, wrlshunt, 0, 0, gpl16250va_romram, wrlshunt, wrlshunt_game_state, in
 // ----------------------------------------------------
 
 // ぼくはトミカドライバー はたらくのりもの大集合！
-CONS( 2014, tomycar, 0, 0, gpl16258vb_romram, paccon, jak_prft_game_state, init_wrlshunt, "Takara Tomy", "Boku wa Tomica Driver: Hataraku Norimono Daishuugou! (Japan)", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
+CONS( 2014, tomycar, 0, 0, gpl16258vb_romram, paccon, jak_s500_game_state, init_wrlshunt, "Takara Tomy", "Boku wa Tomica Driver: Hataraku Norimono Daishuugou! (Japan)", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
 
 
 // ----------------------------------------------------

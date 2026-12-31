@@ -9,6 +9,7 @@
 
 #include "bus/generic/carts.h"
 #include "bus/generic/slot.h"
+#include "machine/bma150.h"
 #include "machine/generalplus_gpl162xx_soc.h"
 
 #include "screen.h"
@@ -65,6 +66,39 @@ protected:
 	virtual u16 portb_r() override;
 };
 
+class jak_motion_game_state : public jak_s500_game_state
+{
+public:
+	jak_motion_game_state(const machine_config &mconfig, device_type type, const char *tag) :
+		jak_s500_game_state(mconfig, type, tag),
+		m_accel_io(*this, "ACCEL"),
+		m_accel(*this, "accel"),
+		m_accel_timer(*this, "accel_timer")
+	{
+	}
+
+	void gpl16250va_romram_motion(machine_config &config) ATTR_COLD;
+
+protected:
+	virtual void machine_start() override ATTR_COLD;
+	virtual void machine_reset() override ATTR_COLD;
+
+private:
+	void motion_config(machine_config &config) ATTR_COLD;
+	void accel_update_cs();
+	void spi_out(u8 data);
+	TIMER_DEVICE_CALLBACK_MEMBER(accel_tick);
+
+	required_ioport m_accel_io;
+	required_device<bma150_device> m_accel;
+	required_device<timer_device> m_accel_timer;
+	memory_passthrough_handler m_accel_portb_write_tap;
+	u16 m_accel_portb_buf = 0;
+	u16 m_accel_portb_dir = 0;
+	u16 m_accel_portb_attr = 0;
+	bool m_accel_cs = false;
+};
+
 class lazertag_game_state : public jak_s500_game_state
 {
 public:
@@ -93,11 +127,11 @@ private:
 	u16 paccon_speedup_hack_r();
 };
 
-class jak_pf_game_state : public jak_s500_game_state
+class jak_pf_game_state : public jak_motion_game_state
 {
 public:
 	jak_pf_game_state(const machine_config &mconfig, device_type type, const char *tag) :
-		jak_s500_game_state(mconfig, type, tag)
+		jak_motion_game_state(mconfig, type, tag)
 	{
 	}
 
@@ -109,18 +143,6 @@ private:
 	u16 jak_pf_speedup_hack2_r();
 };
 
-
-class jak_prft_game_state : public jak_s500_game_state
-{
-public:
-	jak_prft_game_state(const machine_config &mconfig, device_type type, const char *tag) :
-		jak_s500_game_state(mconfig, type, tag)
-	{
-	}
-
-protected:
-	virtual void machine_reset() override ATTR_COLD;
-};
 
 
 #endif // MAME_TVGAMES_GENERALPLUS_GPL16250_ROMRAM_H
