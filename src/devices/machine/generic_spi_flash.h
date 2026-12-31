@@ -74,7 +74,10 @@ private:
 		COMMAND_31_UNKNOWN = 0x31,
 
 		COMMAND_35_RDSR2 = 0x35,
+		COMMAND_3B_DREAD = 0x3b,
 		COMMAND_50_VSR_WREN = 0x50,
+		COMMAND_52_BE = 0x52,
+		COMMAND_60_CE = 0x60,
 
 		COMMAND_66_ENABLE_RESET = 0x66,
 
@@ -88,6 +91,9 @@ private:
 
 		COMMAND_B9_DP = 0xb9,
 
+		COMMAND_C7_CE = 0xc7,
+		COMMAND_D8_BE = 0xd8,
+
 		COMMAND_EB_4READ = 0xeb,
 
 		COMMAND_EC_UNKNOWN = 0xec,
@@ -100,6 +106,8 @@ private:
 	void process_read4_command(u8 data);
 	void process_write_command(u8 data);
 	void process_sector_erase_command(u8 data);
+	void process_block_erase_command(u8 data);
+	void process_chip_erase_command(u8 data);
 	void process_status_write_command(u8 data);
 	void process_status_rems_command(u8 data);
 	void process_status_read_command(u8 data);
