@@ -21,6 +21,8 @@
 #include "generalplus_gpl951xx_rtc.h"
 #include "spg2xx_audio.h"
 
+#include <array>
+
 
 class generalplus_gpl951xx_device : public unsp_20_device, public device_mixer_interface
 {
@@ -35,6 +37,11 @@ public:
 	generalplus_gpl951xx_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
 	void set_spi_romregion(u8 *region, u32 size) { m_spiregion = region; m_spisize = size; }
+
+	// Punirunes key matrix mode: Port B/F combine output latches with key inputs,
+	// and the key change controller watches the matrix lines.
+	void set_key_matrix_mode(bool enabled = true) { m_key_matrix_mode = enabled; }
+	void set_key_matrix_punifrnd(bool enabled = true) { m_key_matrix_punifrnd = enabled; }
 
 	auto spi_out() { return m_spi_out.bind(); }
 	auto spi_out_cmd() { return m_spi_out_cmd.bind(); }
@@ -130,6 +137,9 @@ private:
 	template<int Timer> void timer_ctrl_w(u16 data);
 	template<int Timer> void timer_ccpb_ctrl_w(u16 data);
 	template<int Timer> u16 timer_upcount_r();
+	u32 timer_source_hz(int timer) const;
+	void timer_reschedule(int timer);
+	void timer_tick(int timer);
 
 	u16 i2c_ctrl_r();
 	u16 i2c_status_r();
@@ -170,7 +180,33 @@ private:
 	void clk_ctrl0_w(u16 data);
 
 	u16 power_state_r();
+
+	// Watchdog / reset flags (0x7806, 0x780a, 0x780b)
+	u16 watchdog_flags_r();
+	void watchdog_flags_w(u16 data);
+	u16 watchdog_ctrl_r();
 	void watchdog_ctrl_w(u16 data);
+	u16 watchdog_clear_r();
+	void watchdog_clear_w(u16 data);
+	double watchdog_period() const;
+	void watchdog_sync();
+	void watchdog_schedule();
+	void schedule_watchdog_reset();
+	TIMER_DEVICE_CALLBACK_MEMBER(watchdog_timeout_tick);
+	TIMER_DEVICE_CALLBACK_MEMBER(watchdog_reset_tick);
+
+	u16 system_ctrl_7802_r();
+
+	// P_HALT (0x780d) and key change controller (0x78a7..0x78ae)
+	u16 halt_ctrl_r();
+	void halt_ctrl_w(u16 data);
+	u16 keychange_enable_r(offs_t offset);
+	void keychange_enable_w(offs_t offset, u16 data);
+	u16 keychange_flag_r(offs_t offset);
+	void keychange_flag_w(offs_t offset, u16 data);
+	u16 keychange_port_pins(unsigned port);
+	void keychange_update();
+	TIMER_DEVICE_CALLBACK_MEMBER(keychange_tick);
 
 	u16 pllclkwait_r();
 	void pllclkwait_w(u16 data);
@@ -198,9 +234,8 @@ private:
 	void audioirq_w(int state);
 	void videoirq_w(int state);
 
-	u16 madc_ctrl_r();
-	void madc_ctrl_w(u16 data);
-	u16 madc_data_r();
+	u16 analog_r(offs_t offset);
+	void analog_w(offs_t offset, u16 data);
 
 	u16 tft_rgb_ctrl_r();
 	void tft_rgb_ctrl_w(u16 data);
@@ -225,12 +260,12 @@ private:
 
 	template<int Timer> TIMER_DEVICE_CALLBACK_MEMBER(timer_cb);
 
-	TIMER_DEVICE_CALLBACK_MEMBER(adc_timer_cb);
-
 	u16 m_byteswap;
 
 	u16 m_timer_preload[8];
 	u16 m_timer_ctrl[8];
+	u16 m_timer_reload[6];
+	u32 m_timer_src_hz[6];
 
 	u16 m_spifc_ctrl;
 	u16 m_spifc_ctrl2;
@@ -246,6 +281,18 @@ private:
 
 	u16 m_io_dir[6];
 	u16 m_io_attrib[6];
+	u16 m_io_buf[6];
+	u16 m_io_data_latch[6];
+	u16 m_io_drv[6];
+	u16 m_io_mux[6];
+	u16 m_io_latch[6];
+	u16 m_io_keyen[6];
+
+	u16 m_kcien[4] = {};
+	u16 m_kcifc[4] = {};
+	u16 m_keychange_prev[4] = {};
+	u16 m_halt_ctrl = 0;
+	bool m_halt_active = false;
 
 	u16 m_sys_ctrl;
 	u16 m_clock_ctrl;
@@ -265,10 +312,18 @@ private:
 
 	u16 m_tft_rgb_ctrl;
 
-	u16 m_madc_ctrl;
-	u16 m_madc_data;
+	std::array<u16, 0x20> m_analog_regs;
+
+	u16 m_wdog_ctrl = 0;
+	u16 m_wdog_flags = 0;
+	double m_wdog_count = 0.0;
+	attotime m_wdog_last_update = attotime::never;
+	int m_wdog_pending = 0;
+	int m_wdog_reset_kind = 0;
 
 	// config
+	bool m_key_matrix_mode;
+	bool m_key_matrix_punifrnd;
 	u8 *m_spiregion;
 	u32 m_spisize;
 
@@ -286,7 +341,9 @@ private:
 
 	// devices
 	required_device_array<timer_device, 8> m_timer;
-	required_device<timer_device> m_adc_timer;
+	required_device<timer_device> m_keychange_timer;
+	required_device<timer_device> m_wdog_timer;
+	required_device<timer_device> m_wdog_reset_timer;
 	required_device<gpl951xx_rtc_device> m_rtc;
 	required_device<gpl_chx_device> m_gpl_chx;
 	required_device<dac_16bit_r2r_twos_complement_device> m_dac0;

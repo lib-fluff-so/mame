@@ -380,6 +380,8 @@ void generalplus_gpl951xx_device::device_start()
 	save_item(NAME(m_byteswap));
 	save_item(NAME(m_timer_ctrl));
 	save_item(NAME(m_timer_preload));
+	save_item(NAME(m_timer_reload));
+	save_item(NAME(m_timer_src_hz));
 	save_item(NAME(m_spifc_ctrl));
 	save_item(NAME(m_spifc_ctrl2));
 	save_item(NAME(m_spifc_addr));
@@ -395,6 +397,23 @@ void generalplus_gpl951xx_device::device_start()
 	save_item(NAME(m_spifc_rx_read_latch));
 	save_item(NAME(m_io_dir));
 	save_item(NAME(m_io_attrib));
+	save_item(NAME(m_io_buf));
+	save_item(NAME(m_io_data_latch));
+	save_item(NAME(m_io_drv));
+	save_item(NAME(m_io_mux));
+	save_item(NAME(m_io_latch));
+	save_item(NAME(m_io_keyen));
+	save_item(NAME(m_kcien));
+	save_item(NAME(m_kcifc));
+	save_item(NAME(m_keychange_prev));
+	save_item(NAME(m_halt_ctrl));
+	save_item(NAME(m_halt_active));
+	save_item(NAME(m_wdog_ctrl));
+	save_item(NAME(m_wdog_flags));
+	save_item(NAME(m_wdog_count));
+	save_item(NAME(m_wdog_last_update));
+	save_item(NAME(m_wdog_pending));
+	save_item(NAME(m_wdog_reset_kind));
 	save_item(NAME(m_sys_ctrl));
 	save_item(NAME(m_clock_ctrl));
 	save_item(NAME(m_cache_ctrl));
@@ -404,8 +423,7 @@ void generalplus_gpl951xx_device::device_start()
 	save_item(NAME(m_misc_int_ctrl));
 	save_item(NAME(m_pllchange));
 	save_item(NAME(m_tft_rgb_ctrl));
-	save_item(NAME(m_madc_ctrl));
-	save_item(NAME(m_madc_data));
+	save_item(NAME(m_analog_regs));
 
 	//set_vectorbase(0x8ff8); // uses vectors in the SPI space for IRQs
 	set_bootvectorbase(0x8ff8); // uses vector in internal ROM for boot
@@ -413,6 +431,11 @@ void generalplus_gpl951xx_device::device_start()
 
 void generalplus_gpl951xx_device::device_reset()
 {
+	if (m_halt_active)
+	{
+		m_halt_active = false;
+		resume(SUSPEND_REASON_HALT);
+	}
 	unsp_20_device::device_reset();
 	m_spg_video->reset();
 	m_spg_video->set_disallow_resolution_control();
@@ -423,6 +446,12 @@ void generalplus_gpl951xx_device::device_reset()
 	{
 		m_timer_ctrl[i] = 0;
 		m_timer_preload[i] = 0;
+		m_timer[i]->adjust(attotime::never);
+	}
+	for (int i = 0; i < 6; i++)
+	{
+		m_timer_reload[i] = 0;
+		m_timer_src_hz[i] = 0;
 	}
 
 	m_spifc_ctrl = 0;
@@ -451,7 +480,34 @@ void generalplus_gpl951xx_device::device_reset()
 	{
 		m_io_dir[i] = 0;
 		m_io_attrib[i] = 0;
+		m_io_buf[i] = 0;
+		m_io_data_latch[i] = 0;
+		m_io_drv[i] = 0;
+		m_io_mux[i] = 0;
+		m_io_latch[i] = 0;
+		m_io_keyen[i] = 0;
 	}
+
+	for (int i = 0; i < 4; i++)
+	{
+		m_kcien[i] = 0;
+		m_kcifc[i] = 0;
+		m_keychange_prev[i] = 0;
+	}
+	m_halt_ctrl = 0;
+	m_halt_active = false;
+
+	m_wdog_ctrl = 0;
+	m_wdog_count = 0.0;
+	m_wdog_last_update = attotime::never;
+	m_wdog_pending = 0;
+	m_wdog_reset_kind = 0;
+	m_wdog_timer->adjust(attotime::never);
+	m_wdog_reset_timer->adjust(attotime::never);
+
+	m_analog_regs.fill(0);
+	m_analog_regs[0x02] = 0x8700; // healthy battery sample
+	m_analog_regs[0x04] = 0x8700;
 
 	for (int i = 0; i < 16 * 2; i++)
 		m_spifc_rx_fifo[i] = 0;
@@ -526,31 +582,52 @@ void generalplus_gpl951xx_device::timer_ctrl_w(u16 data)
 			machine().describe_context(), 'a'+Timer, data,
 			tmxif_clear, tmxie, tmxen, ext0sel, ext1sel, SRCB_NAME[srcbsel], SRCA_NAME[srcasel]);
 
-	if (data & 0x8000)
+	if constexpr (Timer < 6)
 	{
-		m_timer_ctrl[Timer] &= 0x7fff;
-	}
-
-	if ((data & 0x2000) != (m_timer_ctrl[Timer] & 0x2000))
-	{
-		if (data & 0x2000)
+		const u16 old_ctrl = m_timer_ctrl[Timer];
+		const bool was_en = (old_ctrl & 0x2000) != 0;
+		u16 nc = (old_ctrl & 0x8000) | (data & 0x7f7f);
+		if (data & 0x8000)
+			nc &= ~0x8000;
+		m_timer_ctrl[Timer] = nc;
+		if (!was_en && (nc & 0x2000))
 		{
-			// currently hardcoded, need to figure out how to use the preload and timer source registers properly!
-			if (Timer == 6)
-				m_timer[Timer]->adjust(attotime::zero, 0, attotime::from_hz(8000));
-			else if (Timer == 3)
-				m_timer[Timer]->adjust(attotime::zero, 0, attotime::from_hz(20000));
-			else
-				m_timer[Timer]->adjust(attotime::zero, 0, attotime::from_hz(1000));
+			m_timer_reload[Timer] = m_timer_preload[Timer];
+			timer_reschedule(Timer);
 		}
-		else
+		else if (!(nc & 0x2000))
 		{
 			m_timer[Timer]->adjust(attotime::never);
+			m_timer_src_hz[Timer] = 0;
 		}
-
+		else if (((old_ctrl ^ nc) & 0x3fff) != 0)
+		{
+			// Source/enable configuration changed; IF/IE-only writes keep counting.
+			timer_reschedule(Timer);
+		}
 	}
+	else
+	{
+		if (data & 0x8000)
+			m_timer_ctrl[Timer] &= 0x7fff;
 
-	m_timer_ctrl[Timer] = (m_timer_ctrl[Timer] & 0x8000) | (data & 0x7fff);
+		if ((data & 0x2000) != (m_timer_ctrl[Timer] & 0x2000))
+		{
+			if (data & 0x2000)
+			{
+				// Timer G/H drive the audio FIFO service.
+				if (Timer == 6)
+					m_timer[Timer]->adjust(attotime::zero, 0, attotime::from_hz(8000));
+				else
+					m_timer[Timer]->adjust(attotime::zero, 0, attotime::from_hz(1000));
+			}
+			else
+			{
+				m_timer[Timer]->adjust(attotime::never);
+			}
+		}
+		m_timer_ctrl[Timer] = (m_timer_ctrl[Timer] & 0x8000) | (data & 0x7fff);
+	}
 	update_interrupts(1);
 }
 
@@ -566,6 +643,18 @@ void generalplus_gpl951xx_device::timer_preload_w(u16 data)
 {
 	logerror("%s: timer%c_preload_w %04x\n", machine().describe_context(), 'a'+Timer, data);
 	m_timer_preload[Timer] = data;
+	if constexpr (Timer < 6)
+	{
+		if (m_timer_ctrl[Timer] & 0x2000)
+		{
+			m_timer_reload[Timer] = data;
+			timer_reschedule(Timer);
+		}
+		else
+		{
+			m_timer_reload[Timer] = data;
+		}
+	}
 }
 
 
@@ -598,10 +687,85 @@ void generalplus_gpl951xx_device::timer_ccpb_ctrl_w(u16 data)
 	logerror("%s: timer%c_ccpb_ctrl_w %04x\n", machine().describe_context(), 'a'+Timer, data);
 }
 
+u32 generalplus_gpl951xx_device::timer_source_hz(int timer) const
+{
+	const u16 ctrl = m_timer_ctrl[timer];
+	if (!(ctrl & 0x2000))
+		return 0;
+	// Timers E/F use the doubled system clock source (SYSdiv2 = 48MHz at the
+	// 96MHz PLL setting); Timers A-D use the regular 48/12 MHz base.
+	const bool high_clock = (m_clock_ctrl & 0x8000) != 0;
+	const u32 sys = (timer >= 4)
+		? (high_clock ? 96000000u : 24000000u)
+		: (high_clock ? 48000000u : 12000000u);
+	const unsigned a = ctrl & 0x000f;
+	const unsigned b = (ctrl >> 4) & 7;
+	if (b == 6) // group B = logic 1: source A
+	{
+		switch (a)
+		{
+		case 0x0: return sys / 2;
+		case 0x1: return sys / 256;
+		case 0x2: return 32768;
+		case 0x3: return 8192;
+		case 0x4: return 4096;
+		default: return 0;
+		}
+	}
+	if (a == 5) // group A = logic 1: source B
+	{
+		switch (b)
+		{
+		case 0: return 2048;
+		case 1: return 1024;
+		case 2: return 256;
+		default: return 0;
+		}
+	}
+	return 0;
+}
+
+void generalplus_gpl951xx_device::timer_reschedule(int timer)
+{
+	const u32 hz = timer_source_hz(timer);
+	m_timer_src_hz[timer] = hz;
+	if (!hz)
+	{
+		m_timer[timer]->adjust(attotime::never);
+		return;
+	}
+	const u32 ticks = 0x10000u - m_timer_reload[timer];
+	m_timer[timer]->adjust(attotime::from_double(double(ticks) / double(hz)));
+}
+
+void generalplus_gpl951xx_device::timer_tick(int timer)
+{
+	if (!(m_timer_ctrl[timer] & 0x2000))
+		return;
+	m_timer_ctrl[timer] |= 0x8000; // IF
+	m_timer_reload[timer] = m_timer_preload[timer];
+	update_interrupts(1);
+	timer_reschedule(timer);
+	if (timer > 0)
+	{
+		const u16 pc = m_timer_ctrl[timer - 1];
+		if ((pc & 0x2000) && (pc & 0x000f) == 0x0006 && ((pc >> 4) & 7) == 6)
+			timer_tick(timer - 1);
+	}
+}
+
 template<int Timer>
 u16 generalplus_gpl951xx_device::timer_upcount_r()
 {
-	logerror("%s: timera_upcount_r\n", machine().describe_context(), 'a'+Timer);
+	logerror("%s: timer%c_upcount_r\n", machine().describe_context(), 'a'+Timer);
+	if constexpr (Timer < 6)
+	{
+		if (!(m_timer_ctrl[Timer] & 0x2000) || !m_timer_src_hz[Timer])
+			return m_timer_reload[Timer];
+		const double elapsed = m_timer[Timer]->elapsed().as_double();
+		const u64 ticks = u64(elapsed * double(m_timer_src_hz[Timer]));
+		return u16(m_timer_reload[Timer] + ticks);
+	}
 	return machine().rand();
 }
 
@@ -820,120 +984,209 @@ void generalplus_gpl951xx_device::spi_bank_w(u16 data)
 template<int Timer>
 TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl951xx_device::timer_cb)
 {
-	m_timer_ctrl[Timer] |= 0x8000;
-	update_interrupts(1);
+	if constexpr (Timer < 6)
+	{
+		timer_tick(Timer);
+	}
+	else
+	{
+		m_timer_ctrl[Timer] |= 0x8000;
+		update_interrupts(1);
 
-	if (Timer == 6)
-		m_gpl_chx->process_cha_fifo(); // is cha hardwired to timerg overflow?
-	else if (Timer == 7)
-		m_gpl_chx->process_chb_fifo(); // is cha hardwired to timerh overflow?
+		if (Timer == 6)
+			m_gpl_chx->process_cha_fifo(); // is cha hardwired to timerg overflow?
+		else if (Timer == 7)
+			m_gpl_chx->process_chb_fifo(); // is chb hardwired to timerh overflow?
+	}
 }
 
 
-TIMER_DEVICE_CALLBACK_MEMBER( generalplus_gpl951xx_device::adc_timer_cb )
+u16 generalplus_gpl951xx_device::analog_r(offs_t offset)
 {
-	m_madc_ctrl |= 0x8000;
-	m_madc_ctrl |= 0x0080; // apparently always set after the first ADC operation, no way to clear?
+	if (offset >= m_analog_regs.size())
+		return 0x0000;
+	u16 v = m_analog_regs[offset];
+	switch (offset)
+	{
+	case 0x01: // P_MADC_Ctrl: conversion always completes, no errors
+		return (v & ~0x0030) | 0x8080; // ReadyFlag + Ready
+	case 0x02: // P_MADC_Data
+	case 0x04: // P_ASADC_Data
+		return v;
+	case 0x11: // P_MICGAIN_Ctrl
+		return v | 0x0080;
+	default:
+		return v;
+	}
 }
 
-
-// P_MADC_Ctrl
-//
-// 15  ADCRIF/C  - ADC Ready Interrupt Flag/Clear
-// 14  ADCRIEN   - ADC Interrupt Enable
-// 13
-// 12
-//
-// 11
-// 10
-//  9
-//  8
-//
-//  7  CNVRDY    - Conversion Ready
-//  6  STRCNV    - Manual Start Conversion
-//  5  MIASE     - ADC Conversion Error Flag 1
-//  4  ASIME     - ADC Conversion Error Flag 2
-//
-//  3  CHSEL     - ADC Channel Selection (manual mode)
-//  2
-//  1
-//  0
-
-u16 generalplus_gpl951xx_device::madc_ctrl_r()
+void generalplus_gpl951xx_device::analog_w(offs_t offset, u16 data)
 {
-	logerror("%s: madc_ctrl_r\n", machine().describe_context());
-	return m_madc_ctrl;
-}
-
-void generalplus_gpl951xx_device::madc_ctrl_w(u16 data)
-{
-	char const *const CHANNEL_NAME[8] =
+	if (offset >= m_analog_regs.size())
+		return;
+	switch (offset)
 	{
-		"LINEIN 0",
-		"LINEIN 1",
-		"LINEIN 2",
-		"LINEIN 3",
-		"LINEIN 4",
-		"LINEIN 5",
-		"1.2V bandgap",
-		"LDOV50"
-	};
-
-	logerror("%s: madc_ctrl_w %04x\n", machine().describe_context(), data);
-
-	if (data & 0x8000)
-	{
-		// clear IRQ flag
-		data = data &~ 0x8000;
-	}
-
-	if (data & 0x0010)
-	{
-		// clear Error Flag 2
-		data = data &~ 0x0010;
-	}
-
-	if (data & 0x0020)
-	{
-		// clear Error Flag 1
-		data = data &~ 0x0020;
-	}
-
-	if (data & 0x0040) // Manual start
-	{
-		data = data & ~0x0040;
-		data = data & ~0x0080;
-
-		u8 channel = data & 0x0007;
-
-		logerror("manual ADC conversion on port %s\n", CHANNEL_NAME[channel]);
-
-		if (channel < 6)
+	case 0x00: // P_ADC_Setup
+		m_analog_regs[offset] = data;
+		break;
+	case 0x01: // P_MADC_Ctrl
+		m_analog_regs[offset] = data;
+		if (data & 0x0040) // ManualStart: complete immediately with a healthy battery sample
 		{
-			m_madc_data = m_adc_in[channel]();
+			m_analog_regs[0x02] = 0x8700;
+			m_analog_regs[offset] |= 0x8080;
 		}
-		else
-		{
-			m_madc_data = 0x0000;
-		}
+		if (data & 0x8000) // write-1-clear ReadyFlag/INT style bit
+			m_analog_regs[offset] &= ~0x8000;
+		if (data & 0x0080)
+			m_analog_regs[offset] &= ~0x0080;
+		break;
+	case 0x02: // P_MADC_Data is read-only
+	case 0x04: // P_ASADC_Data is read-only
+		break;
+	default:
+		m_analog_regs[offset] = data;
+		break;
+	}
+}
 
-		m_adc_timer->adjust(attotime::from_usec(10));
+u16 generalplus_gpl951xx_device::system_ctrl_7802_r()
+{
+	// P_PwrKey_State: C_PWR_High (power key held / unit powered on)
+	LOGMASKED(LOG_OTHER, "%s: system_ctrl_7802_r\n", machine().describe_context());
+	return 0x0001;
+}
+
+// P_HALT (0x780d): writing a halt command while a key change interrupt is
+// enabled suspends the CPU until the key change controller latches a flag.
+u16 generalplus_gpl951xx_device::halt_ctrl_r()
+{
+	LOGMASKED(LOG_OTHER, "%s: halt_ctrl_r\n", machine().describe_context());
+	return m_halt_ctrl;
+}
+
+void generalplus_gpl951xx_device::halt_ctrl_w(u16 data)
+{
+	LOGMASKED(LOG_OTHER, "%s: halt_ctrl_w %04x\n", machine().describe_context(), data);
+	m_halt_ctrl = data;
+	if (((data & 0xff00) == 0x5000) && (m_kcien[0] | m_kcien[1] | m_kcien[2] | m_kcien[3]) && !m_halt_active)
+	{
+		m_halt_active = true;
+		suspend(SUSPEND_REASON_HALT, true);
+	}
+}
+
+u16 generalplus_gpl951xx_device::keychange_port_pins(unsigned port)
+{
+	if (m_key_matrix_mode)
+	{
+		switch (port)
+		{
+		case 0: // Port B key lines
+			return m_port_in[1]() & 0x003e;
+		case 1: // Port C key lines (punifrnd pet keys)
+			return m_key_matrix_punifrnd ? (m_port_in[2]() & 0x1e00) : 0x0000;
+		case 3: // Port F key lines
+			return m_port_in[5]() & 0xe000;
+		default:
+			return 0x0000;
+		}
 	}
 
-	m_madc_ctrl = data;
+	// Key change ports are IOAB, IOC, IOE and IOF.
+	switch (port)
+	{
+	case 0: return m_port_in[1]();
+	case 1: return m_port_in[2]();
+	case 2: return m_port_in[4]();
+	case 3: return m_port_in[5]();
+	default: return 0x0000;
+	}
 }
 
-u16 generalplus_gpl951xx_device::madc_data_r()
+u16 generalplus_gpl951xx_device::keychange_enable_r(offs_t offset)
 {
-	logerror("%s: madc_data_r\n", machine().describe_context());
-	return m_madc_data;
+	if (offset >= 4)
+		return 0x0000;
+	return m_kcien[offset];
 }
 
+void generalplus_gpl951xx_device::keychange_enable_w(offs_t offset, u16 data)
+{
+	if (offset >= 4)
+		return;
+	m_kcien[offset] = data;
+	m_keychange_prev[offset] = keychange_port_pins(offset);
+}
+
+u16 generalplus_gpl951xx_device::keychange_flag_r(offs_t offset)
+{
+	if (offset >= 4)
+		return 0x0000;
+	keychange_update();
+	return m_kcifc[offset];
+}
+
+void generalplus_gpl951xx_device::keychange_flag_w(offs_t offset, u16 data)
+{
+	if (offset >= 4)
+		return;
+	// write 1 clears the latched key change flag
+	m_kcifc[offset] &= ~data;
+}
+
+void generalplus_gpl951xx_device::keychange_update()
+{
+	for (unsigned p = 0; p < 4; ++p)
+	{
+		if (!m_kcien[p])
+		{
+			m_keychange_prev[p] = keychange_port_pins(p);
+			continue;
+		}
+		const u16 pins = keychange_port_pins(p);
+		u16 mask = m_kcien[p];
+		if (p == 0)
+			mask >>= 8; // P_IOAB_KCIEN bits 8..15 select Port B pins
+		const u16 changed = (pins ^ m_keychange_prev[p]) & mask;
+		if (changed)
+		{
+			m_kcifc[p] |= (p == 0) ? u16(changed << 8) : changed;
+			m_keychange_prev[p] = pins;
+		}
+	}
+	if (m_halt_active && (m_kcifc[0] | m_kcifc[1] | m_kcifc[2] | m_kcifc[3]))
+	{
+		m_halt_active = false;
+		resume(SUSPEND_REASON_HALT);
+	}
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl951xx_device::keychange_tick)
+{
+	if (m_kcien[0] | m_kcien[1] | m_kcien[2] | m_kcien[3])
+		keychange_update();
+}
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_data_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_data_r\n", machine().describe_context(), 'a' + Port);
+	if constexpr (Port == 1)
+	{
+		if (m_key_matrix_mode)
+			return (m_io_buf[1] & 0x0041) | (m_port_in[1]() & 0x003e);
+	}
+	else if constexpr (Port == 5)
+	{
+		if (m_key_matrix_mode)
+			return (m_io_data_latch[5] & 0x1fff) | (m_port_in[5]() & 0xe000);
+	}
+	else if constexpr (Port == 2)
+	{
+		if (m_key_matrix_punifrnd)
+			return (m_io_data_latch[2] & ~0x1e00) | (m_port_in[2]() & 0x1e00);
+	}
 	return m_port_in[Port]();
 }
 
@@ -941,6 +1194,30 @@ template<int Port>
 void generalplus_gpl951xx_device::io_data_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_data_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if constexpr (Port == 1)
+	{
+		if (m_key_matrix_mode)
+		{
+			m_io_buf[1] = (m_io_buf[1] & ~0x0041) | (data & 0x0041);
+			return;
+		}
+	}
+	else if constexpr (Port == 5)
+	{
+		if (m_key_matrix_mode)
+		{
+			m_io_data_latch[5] = data & 0x1fff;
+			return;
+		}
+	}
+	else if constexpr (Port == 2)
+	{
+		if (m_key_matrix_punifrnd)
+		{
+			m_io_data_latch[2] = data;
+			return;
+		}
+	}
 	m_port_out[Port](data);
 }
 
@@ -948,6 +1225,16 @@ template<int Port>
 u16 generalplus_gpl951xx_device::io_buffer_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_buffer_r\n", machine().describe_context(), 'a' + Port);
+	if constexpr (Port == 1)
+	{
+		if (m_key_matrix_mode)
+			return m_io_buf[1];
+	}
+	else if constexpr (Port == 5)
+	{
+		if (m_key_matrix_mode)
+			return m_io_buf[5];
+	}
 	return m_port_in[Port]();
 }
 
@@ -955,6 +1242,22 @@ template<int Port>
 void generalplus_gpl951xx_device::io_buffer_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_buffer_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if constexpr (Port == 1)
+	{
+		if (m_key_matrix_mode)
+		{
+			m_io_buf[1] = data;
+			return;
+		}
+	}
+	else if constexpr (Port == 5)
+	{
+		if (m_key_matrix_mode)
+		{
+			m_io_buf[5] = data;
+			return;
+		}
+	}
 	m_port_out[Port](data);
 }
 
@@ -990,6 +1293,8 @@ template<int Port>
 u16 generalplus_gpl951xx_device::io_drv_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_drv_r\n", machine().describe_context(), 'a' + Port);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		return m_io_drv[Port];
 	return 0xffff;
 }
 
@@ -997,12 +1302,16 @@ template<int Port>
 void generalplus_gpl951xx_device::io_drv_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_drv_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		m_io_drv[Port] = data;
 }
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_mux_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_mux_r\n", machine().describe_context(), 'a' + Port);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		return m_io_mux[Port];
 	return 0xffff;
 }
 
@@ -1010,12 +1319,16 @@ template<int Port>
 void generalplus_gpl951xx_device::io_mux_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_mux_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		m_io_mux[Port] = data;
 }
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_latch_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_latch_r\n", machine().describe_context(), 'a' + Port);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		return io_data_r<Port>();
 	return 0xffff;
 }
 
@@ -1023,12 +1336,16 @@ template<int Port>
 void generalplus_gpl951xx_device::io_latch_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_latch_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		m_io_latch[Port] = data;
 }
 
 template<int Port>
 u16 generalplus_gpl951xx_device::io_keyen_r()
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_keyen_r\n", machine().describe_context(), 'a' + Port);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+		return m_io_keyen[Port];
 	return 0xffff;
 }
 
@@ -1036,6 +1353,14 @@ template<int Port>
 void generalplus_gpl951xx_device::io_keyen_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::io_%c_keyen_w %04x\n", machine().describe_context(), 'a' + Port, data);
+	if (m_key_matrix_mode && (Port == 1 || Port == 5))
+	{
+		m_io_keyen[Port] = data;
+		if constexpr (Port == 1)
+			m_keychange_prev[0] = keychange_port_pins(0);
+		else if constexpr (Port == 5)
+			m_keychange_prev[3] = keychange_port_pins(3);
+	}
 }
 
 // Misc
@@ -1069,9 +1394,140 @@ void generalplus_gpl951xx_device::clk_ctrl0_w(u16 data)
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::clk_ctrl0 %04x\n", machine().describe_context(), data);
 }
 
+u16 generalplus_gpl951xx_device::watchdog_flags_r()
+{
+	return m_wdog_flags;
+}
+
+void generalplus_gpl951xx_device::watchdog_flags_w(u16 data)
+{
+	m_wdog_flags &= ~(data & 0x001d);
+}
+
+u16 generalplus_gpl951xx_device::watchdog_ctrl_r()
+{
+	return m_wdog_ctrl;
+}
+
+double generalplus_gpl951xx_device::watchdog_period() const
+{
+	switch (m_wdog_ctrl & 7)
+	{
+	case 0: return 2.0;
+	case 1: return 1.0;
+	case 2: return 0.5;
+	case 3: return 0.25;
+	case 4:
+	case 6: return 0.125;
+	default: return 62.5;
+	}
+}
+
+void generalplus_gpl951xx_device::watchdog_sync()
+{
+	if (!(m_wdog_ctrl & 0x8000) || m_wdog_last_update.is_never())
+		return;
+	const attotime now = machine().time();
+	if (now > m_wdog_last_update)
+	{
+		m_wdog_count += (now - m_wdog_last_update).as_double();
+		m_wdog_last_update = now;
+	}
+}
+
+void generalplus_gpl951xx_device::watchdog_schedule()
+{
+	if (!m_wdog_timer)
+		return;
+	if (!(m_wdog_ctrl & 0x8000))
+	{
+		m_wdog_timer->adjust(attotime::never);
+		return;
+	}
+	double remaining = watchdog_period() - m_wdog_count;
+	if (remaining < 0.000001)
+		remaining = 0.000001;
+	m_wdog_timer->adjust(attotime::from_double(remaining));
+}
+
+void generalplus_gpl951xx_device::schedule_watchdog_reset()
+{
+	if (!m_wdog_reset_timer || !m_wdog_pending)
+		return;
+	m_wdog_reset_kind = m_wdog_pending;
+	m_wdog_pending = 0;
+	m_wdog_reset_timer->adjust(attotime::zero);
+}
+
 void generalplus_gpl951xx_device::watchdog_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_OTHER, "%s: generalplus_gpl951xx_device::watchdog_ctrl_w %04x\n", machine().describe_context(), data);
+	watchdog_sync();
+	if (m_wdog_ctrl & 0x8000)
+	{
+		// Once enabled the watchdog cannot be disabled; only the timeout select changes.
+		m_wdog_ctrl = (m_wdog_ctrl & 0xc000) | (data & 0x0007);
+		watchdog_schedule();
+	}
+	else
+	{
+		m_wdog_ctrl = data & 0xc007;
+		m_wdog_count = 0.0;
+		m_wdog_last_update = (m_wdog_ctrl & 0x8000) ? machine().time() : attotime::never;
+		watchdog_schedule();
+	}
+}
+
+u16 generalplus_gpl951xx_device::watchdog_clear_r()
+{
+	return 0x0000;
+}
+
+void generalplus_gpl951xx_device::watchdog_clear_w(u16 data)
+{
+	watchdog_sync();
+	if (!(m_wdog_ctrl & 0x8000))
+		return;
+	if ((data & 0xf00f) == 0xa005)
+	{
+		m_wdog_count = 0.0;
+		m_wdog_last_update = machine().time();
+		watchdog_schedule();
+	}
+	else
+	{
+		m_wdog_flags |= 0x0008;
+		m_wdog_pending = 1;
+		schedule_watchdog_reset();
+	}
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl951xx_device::watchdog_timeout_tick)
+{
+	if (!(m_wdog_ctrl & 0x8000))
+		return;
+	m_wdog_count = 0.0;
+	m_wdog_last_update = machine().time();
+	m_wdog_flags |= 0x0010;
+	m_wdog_pending = (m_wdog_ctrl & 0x4000) ? 1 : 2;
+	schedule_watchdog_reset();
+	watchdog_schedule();
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl951xx_device::watchdog_reset_tick)
+{
+	const int kind = m_wdog_reset_kind;
+	m_wdog_reset_kind = 0;
+	if (kind == 1)
+	{
+		// CPU-only reset: peripherals, GPIO registers and external drive state stay.
+		unsp_20_device::device_reset();
+		update_interrupts(1);
+	}
+	else if (kind == 2)
+	{
+		machine().schedule_soft_reset();
+	}
 }
 
 u16 generalplus_gpl951xx_device::power_state_r()
@@ -1429,18 +1885,18 @@ void generalplus_gpl951xx_device::gpspi_direct_internal_map(address_map &map)
 	//
 	// 7800 - BodyID
 	// 7801 - unused
-	// 7802 - PwrKey_State
+	map(0x007802, 0x007802).r(FUNC(generalplus_gpl951xx_device::system_ctrl_7802_r)); // 7802 - PwrKey_State
 	map(0x007803, 0x007803).rw(FUNC(generalplus_gpl951xx_device::sys_ctrl_r), FUNC(generalplus_gpl951xx_device::sys_ctrl_w)); // 7803 - SYS_CTRL (seems quite different between SoCs)
 	map(0x007804, 0x007804).rw(FUNC(generalplus_gpl951xx_device::clk_ctrl0_r), FUNC(generalplus_gpl951xx_device::clk_ctrl0_w)); // 7804 - CLK_Ctrl0
 	// 7805 - CLK_Ctrl1
-	// 7806 - Reset_Flag
+	map(0x007806, 0x007806).rw(FUNC(generalplus_gpl951xx_device::watchdog_flags_r), FUNC(generalplus_gpl951xx_device::watchdog_flags_w)); // 7806 - Reset_Flag
 	map(0x007807, 0x007807).w(FUNC(generalplus_gpl951xx_device::clock_ctrl_w)); // 7807 - Clock_Ctrl
 	// 7808 - LVR_Ctrl
-	map(0x00780a, 0x00780a).w(FUNC(generalplus_gpl951xx_device::pm_ctrl_w)); // 7809 - PM_Ctrl
-	map(0x00780a, 0x00780a).w(FUNC(generalplus_gpl951xx_device::watchdog_ctrl_w)); // 780a - Watchdog_Ctrl
-	map(0x00780b, 0x00780b).nopw(); // Watchdog_Clear
+	map(0x007809, 0x007809).w(FUNC(generalplus_gpl951xx_device::pm_ctrl_w)); // 7809 - PM_Ctrl
+	map(0x00780a, 0x00780a).rw(FUNC(generalplus_gpl951xx_device::watchdog_ctrl_r), FUNC(generalplus_gpl951xx_device::watchdog_ctrl_w)); // 780a - Watchdog_Ctrl
+	map(0x00780b, 0x00780b).rw(FUNC(generalplus_gpl951xx_device::watchdog_clear_r), FUNC(generalplus_gpl951xx_device::watchdog_clear_w)); // 780b - Watchdog_Clear
 	// 780c - WAIT
-	// 780d - HALT
+	map(0x00780d, 0x00780d).rw(FUNC(generalplus_gpl951xx_device::halt_ctrl_r), FUNC(generalplus_gpl951xx_device::halt_ctrl_w)); // 780d - HALT
 	// 780e - unused
 	map(0x00780f, 0x00780f).r(FUNC(generalplus_gpl951xx_device::power_state_r)); // 780f - Power_State
 	map(0x007810, 0x007810).rw(FUNC(generalplus_gpl951xx_device::spi_bank_r), FUNC(generalplus_gpl951xx_device::spi_bank_w)); // 7810 - BankSwitch
@@ -1512,14 +1968,8 @@ void generalplus_gpl951xx_device::gpspi_direct_internal_map(address_map &map)
 	map(0x0078a4, 0x0078a4).rw(FUNC(generalplus_gpl951xx_device::int_priority_2_r), FUNC(generalplus_gpl951xx_device::int_priority_2_w)); // 78a4 - INT_Priority2
 	map(0x0078a5, 0x0078a5).rw(FUNC(generalplus_gpl951xx_device::int_priority_3_r), FUNC(generalplus_gpl951xx_device::int_priority_3_w)); // 78a5 - INT_Priority3
 	map(0x0078a6, 0x0078a6).w(FUNC(generalplus_gpl951xx_device::mint_ctrl_w)); // 78a6 - MINT_Ctrl
-	// 78a7 - IOAB_KCIEN
-	// 78a8 - IOC_KCIEN
-	// 78a9 - IOE_KCIEN
-	// 78aa - IOF_KCIEN
-	// 78ab - IOAB_KCIFC
-	// 78ac - IOC_ KCIFC
-	// 78ad - IOE_ KCIFC
-	// 78ae - IOF_ KCIFC
+	map(0x0078a7, 0x0078aa).rw(FUNC(generalplus_gpl951xx_device::keychange_enable_r), FUNC(generalplus_gpl951xx_device::keychange_enable_w)); // 78a7..78aa - IOAB/C/E/F_KCIEN
+	map(0x0078ab, 0x0078ae).rw(FUNC(generalplus_gpl951xx_device::keychange_flag_r), FUNC(generalplus_gpl951xx_device::keychange_flag_w)); // 78ab..78ae - IOAB/C/E/F_KCIFC
 
 	map(0x0078b0, 0x0078b0).rw(m_gpl_timebase, FUNC(gpl_timebase_device::timebasea_ctrl_r), FUNC(gpl_timebase_device::timebasea_ctrl_w));  // 78b0 TimeBase A Control Register (P_TimeBaseA_Ctrl)
 	map(0x0078b1, 0x0078b1).rw(m_gpl_timebase, FUNC(gpl_timebase_device::timebaseb_ctrl_r), FUNC(gpl_timebase_device::timebaseb_ctrl_w));  // 78b1 TimeBase B Control Register (P_TimeBaseB_Ctrl)
@@ -1594,9 +2044,7 @@ void generalplus_gpl951xx_device::gpspi_direct_internal_map(address_map &map)
 	// 7944 - SPI0_RXData
 	// 7945 - SPI0_Misc
 
-	// 79a0 - ADC_Setup
-	map(0x0079a1, 0x0079a1).rw(FUNC(generalplus_gpl951xx_device::madc_ctrl_r), FUNC(generalplus_gpl951xx_device::madc_ctrl_w)); // 79a1 - MADC_Ctrl
-	map(0x0079a2, 0x0079a2).r(FUNC(generalplus_gpl951xx_device::madc_data_r)); // 79a2 - MADC_Data
+	map(0x0079a0, 0x0079bf).rw(FUNC(generalplus_gpl951xx_device::analog_r), FUNC(generalplus_gpl951xx_device::analog_w)); // 79a0..79bf - ADC / MICADC
 	// 79a3 - ASADC_Ctrl
 	// 79a4 - ASDAC_Data
 	// 79a5
@@ -1899,7 +2347,9 @@ void generalplus_gpl951xx_device::device_add_mconfig(machine_config &config)
 	TIMER(config, m_timer[6]).configure_generic(FUNC(generalplus_gpl951xx_device::timer_cb<6>));
 	TIMER(config, m_timer[7]).configure_generic(FUNC(generalplus_gpl951xx_device::timer_cb<7>));
 
-	TIMER(config, m_adc_timer).configure_generic(FUNC(generalplus_gpl951xx_device::adc_timer_cb));
+	TIMER(config, m_keychange_timer).configure_periodic(FUNC(generalplus_gpl951xx_device::keychange_tick), attotime::from_hz(1000));
+	TIMER(config, m_wdog_timer).configure_generic(FUNC(generalplus_gpl951xx_device::watchdog_timeout_tick));
+	TIMER(config, m_wdog_reset_timer).configure_generic(FUNC(generalplus_gpl951xx_device::watchdog_reset_tick));
 
 	GPL951XX_RTC(config, m_rtc);
 }
@@ -1920,6 +2370,8 @@ DEFINE_DEVICE_TYPE(GPL951XX, generalplus_gpl951xx_device, "gpl951xx", "GeneralPl
 generalplus_gpl951xx_device::generalplus_gpl951xx_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, address_map_constructor internal) :
 	unsp_20_device(mconfig, type, tag, owner, clock, internal),
 	device_mixer_interface(mconfig, *this),
+	m_key_matrix_mode(false),
+	m_key_matrix_punifrnd(false),
 	m_spi_out(*this),
 	m_spi_out_cmd(*this),
 	m_spi_reset(*this),
@@ -1929,7 +2381,9 @@ generalplus_gpl951xx_device::generalplus_gpl951xx_device(const machine_config &m
 	m_port_out(*this),
 	m_adc_in(*this, 0),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f", "timer_g", "timer_h" }),
-	m_adc_timer(*this, "adc_timer"),
+	m_keychange_timer(*this, "keychange_timer"),
+	m_wdog_timer(*this, "wdog_timer"),
+	m_wdog_reset_timer(*this, "wdog_reset_timer"),
 	m_rtc(*this, "rtc"),
 	m_gpl_chx(*this, "gpl_chx"),
 	m_dac0(*this, "dac0"),

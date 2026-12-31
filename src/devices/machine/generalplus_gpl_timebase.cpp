@@ -90,6 +90,7 @@ void gpl_timebase_device::timebase_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_TIMEBASE, "%s:sunplus_gcm394_base_device::timebase%c_ctrl_w %04x\n", machine().describe_context(), 'a'+Timer, data);
 
+	const u16 old_ctrl = m_timebase_ctrl[Timer];
 	if (data & 0x8000)
 	{
 		m_timebase_ctrl[Timer] = data & 0x7fff;
@@ -102,8 +103,13 @@ void gpl_timebase_device::timebase_ctrl_w(u16 data)
 
 	if (m_timebase_ctrl[Timer] & 0x2000)
 	{
-		attotime period = get_timer_period(Timer, m_timebase_ctrl[Timer] & 0x0003);
-		m_timebasetimer[Timer]->adjust(period, 0, period);
+		// Flag clear / interrupt-enable writes must not restart the running
+		// timebase and shift its phase.
+		if (!(old_ctrl & 0x2000) || ((old_ctrl ^ m_timebase_ctrl[Timer]) & 0x0003) != 0)
+		{
+			attotime period = get_timer_period(Timer, m_timebase_ctrl[Timer] & 0x0003);
+			m_timebasetimer[Timer]->adjust(period, 0, period);
+		}
 	}
 	else
 	{
