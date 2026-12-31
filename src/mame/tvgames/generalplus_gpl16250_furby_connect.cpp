@@ -11,6 +11,8 @@
 #include "machine/generic_spi_flash.h"
 #include "machine/nandflash.h"
 
+#include <array>
+
 namespace {
 
 class furby_connect_state : public gcm394_game_state
@@ -44,14 +46,21 @@ protected:
 	virtual void cs4_w(offs_t offset, u16 data) override;
 
 private:
+	static constexpr unsigned kEyeSize = 128;
+	static constexpr unsigned kEyeGap = 8;
+	static constexpr unsigned kEyeVBlank = 22;
+
 	void update_flash_cs();
 	void gpio_changed(unsigned port, u16 before, u16 after);
 	void spi_out(u8 data);
 	void spi_reset(u8 data);
+	void tft_panel_write(u16 data);
+	void capture_eye(unsigned panel);
 
 	required_device<generic_spi_flash_device> m_spi_flash;
 	required_device<toshiba_tc58bvg0s3_device> m_nand;
 	std::vector<u16> m_sdram;
+	std::array<std::array<uint32_t, kEyeSize * kEyeSize>, 2> m_eye{};
 	bool m_flash_cs;
 };
 
@@ -112,9 +121,44 @@ void furby_connect_state::spi_reset(u8 data)
 	m_spi_flash->set_ready();
 }
 
+void furby_connect_state::tft_panel_write(u16 data)
+{
+	if ((data & 0x00ff) != 0x2c)
+		return;
+
+	const u16 c = m_maincpu->gpio_pins(2);
+	const bool sel5 = !(c & (1u << 5));
+	const bool sel9 = !(c & (1u << 9));
+	if (sel5 != sel9)
+		capture_eye(sel5 ? 0 : 1);
+}
+
+void furby_connect_state::capture_eye(unsigned panel)
+{
+	const bool highres = m_maincpu->tft_highres();
+	const unsigned w = highres ? 640 : 320;
+	const unsigned h = highres ? 480 : 240;
+
+	bitmap_rgb32 frame(w, h);
+	frame.fill(0);
+	m_maincpu->screen_update(*m_screen, frame, frame.cliprect());
+
+	unsigned x0 = m_maincpu->tft_show_x();
+	unsigned y0 = m_maincpu->tft_show_y();
+	if (x0 + kEyeSize > w)
+		x0 = 0;
+	if (y0 + kEyeSize > h)
+		y0 = 0;
+
+	for (unsigned y = 0; y < kEyeSize; ++y)
+		for (unsigned x = 0; x < kEyeSize; ++x)
+			m_eye[panel][y * kEyeSize + x] = frame.pix(y0 + y, x0 + x);
+}
+
 void furby_connect_state::machine_start()
 {
 	gcm394_game_state::machine_start();
+	save_item(NAME(m_eye));
 	m_spi_flash->set_rom_ptr(memregion("spi")->base());
 	m_spi_flash->set_rom_size(memregion("spi")->bytes());
 	m_flash_cs = false;
@@ -130,7 +174,45 @@ void furby_connect_state::machine_reset()
 
 u32 furby_connect_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	return m_maincpu->screen_update(screen, bitmap, cliprect);
+	bitmap.fill(0x000000, cliprect);
+
+	// Eye backlight is IOB13: the firmware drives it high to light the
+	// panels. Unlit panels stay faintly visible on an LCD.
+	const bool backlight = (m_maincpu->gpio_dir(1) & 0x2000) && (m_maincpu->gpio_pins(1) & 0x2000);
+	const unsigned pct = backlight ? 100 : 8;
+
+	const rectangle &vis = screen.visible_area();
+	const int total_w = kEyeSize * 2 + kEyeGap;
+	const int xbase = vis.left() + (vis.width() - total_w) / 2;
+	const int ybase = vis.top() + (vis.height() - kEyeSize) / 2;
+
+	for (unsigned panel = 0; panel < 2; ++panel)
+	{
+		const int xoff = xbase + panel * (kEyeSize + kEyeGap);
+		for (unsigned y = 0; y < kEyeSize; ++y)
+		{
+			const int dy = ybase + y;
+			if (dy < cliprect.top() || dy > cliprect.bottom())
+				continue;
+			for (unsigned x = 0; x < kEyeSize; ++x)
+			{
+				const int dx = xoff + x;
+				if (dx >= cliprect.left() && dx <= cliprect.right())
+				{
+					uint32_t col = m_eye[panel][y * kEyeSize + x];
+					if (pct != 100)
+					{
+						const uint32_t r = ((col >> 16) & 0xff) * pct / 100;
+						const uint32_t g = ((col >> 8) & 0xff) * pct / 100;
+						const uint32_t b = (col & 0xff) * pct / 100;
+						col = (r << 16) | (g << 8) | b;
+					}
+					bitmap.pix(dy, dx) = col;
+				}
+			}
+		}
+	}
+	return 0;
 }
 
 void furby_connect_state::furby_connect(machine_config &config)
@@ -158,11 +240,13 @@ void furby_connect_state::furby_connect(machine_config &config)
 	m_maincpu->nand_data_in().set(m_nand, FUNC(nand_device::data_r));
 	m_maincpu->spi_out().set(FUNC(furby_connect_state::spi_out));
 	m_maincpu->spi_reset().set(FUNC(furby_connect_state::spi_reset));
+	m_maincpu->set_tft_panel_mode(true);
+	m_maincpu->set_tft_panel_write_callback(FUNC(furby_connect_state::tft_panel_write));
 
 	SCREEN(config, m_screen).set_lcd();
 	m_screen->set_refresh_hz(60);
-	m_screen->set_size(320, 262);
-	m_screen->set_visarea(0, 320 - 1, 0, 240 - 1);
+	m_screen->set_size(kEyeSize * 2 + kEyeGap, kEyeSize + kEyeVBlank);
+	m_screen->set_visarea(0, (kEyeSize * 2 + kEyeGap) - 1, 0, kEyeSize - 1);
 	m_screen->set_screen_update(FUNC(furby_connect_state::screen_update));
 	m_screen->screen_vblank().set(m_maincpu, FUNC(generalplus_gpl16250va_device::vblank));
 
