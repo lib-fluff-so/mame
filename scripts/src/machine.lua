@@ -1027,6 +1027,18 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/bma222e.h,MACHINES["BMA222E"] = true
+---------------------------------------------------
+
+if MACHINES["BMA222E"] then
+	files {
+		MAME_DIR .. "src/devices/machine/bma222e.cpp",
+		MAME_DIR .. "src/devices/machine/bma222e.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/bq4847.h,MACHINES["BQ4847"] = true
 ---------------------------------------------------
 

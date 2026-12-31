@@ -7,7 +7,10 @@
 */
 
 #include "emu.h"
+#include "furby_daughterboard.h"
+#include "furby_nordic_spi_link.h"
 #include "generalplus_gpl16250.h"
+#include "machine/bma222e.h"
 #include "machine/generic_spi_flash.h"
 #include "machine/nandflash.h"
 
@@ -21,9 +24,14 @@ public:
 	furby_connect_state(const machine_config &mconfig, device_type type, const char *tag) :
 		gcm394_game_state(mconfig, type, tag),
 		m_spi_flash(*this, "spiflash"),
+		m_accel(*this, "accel"),
+		m_nrf(*this, "nrf"),
+		m_daughterboard(*this, "daughterboard"),
 		m_nand(*this, "nand"),
 		m_sdram(0x800000),
-		m_flash_cs(false)
+		m_flash_cs(false),
+		m_accel_cs(false),
+		m_nrf_cs(false)
 	{
 	}
 
@@ -50,18 +58,26 @@ private:
 	static constexpr unsigned kEyeGap = 8;
 	static constexpr unsigned kEyeVBlank = 22;
 
-	void update_flash_cs();
+	void update_spi_cs();
+	void update_controls();
 	void gpio_changed(unsigned port, u16 before, u16 after);
+	void nrf_ready_w(int state);
+	void daughterboard_miso_w(int state);
 	void spi_out(u8 data);
 	void spi_reset(u8 data);
 	void tft_panel_write(u16 data);
 	void capture_eye(unsigned panel);
 
 	required_device<generic_spi_flash_device> m_spi_flash;
+	required_device<bma222e_device> m_accel;
+	required_device<furby_nordic_spi_link_device> m_nrf;
+	required_device<furby_daughterboard_device> m_daughterboard;
 	required_device<toshiba_tc58bvg0s3_device> m_nand;
 	std::vector<u16> m_sdram;
 	std::array<std::array<uint32_t, kEyeSize * kEyeSize>, 2> m_eye{};
 	bool m_flash_cs;
+	bool m_accel_cs;
+	bool m_nrf_cs;
 };
 
 u16 furby_connect_state::cs0_r(offs_t offset) { return 0x0000; }
@@ -85,35 +101,92 @@ void furby_connect_state::cs3_w(offs_t offset, u16 data) { }
 u16 furby_connect_state::cs4_r(offs_t offset) { return 0x0000; }
 void furby_connect_state::cs4_w(offs_t offset, u16 data) { }
 
-void furby_connect_state::update_flash_cs()
+void furby_connect_state::update_spi_cs()
 {
 	const u16 pins_b = m_maincpu->gpio_pins(1);
+	const u16 dir_b = m_maincpu->gpio_dir(1);
 	const u16 pins_e = m_maincpu->gpio_pins(4);
 	const u16 dir_e = m_maincpu->gpio_dir(4);
 	const bool cs_b4 = (pins_b & (1 << 4)) == 0; // boot ROM / SPI flash CS on IOB4
 	const bool cs_e15 = ((pins_e & (1 << 15)) == 0) && ((dir_e & (1 << 15)) != 0); // firmware usage on IOE15
-	const bool selected = cs_b4 || cs_e15;
-	if (selected != m_flash_cs)
+	const bool flash = cs_b4 || cs_e15;
+	const bool accel = ((pins_b & (1 << 10)) == 0) && ((dir_b & (1 << 10)) != 0); // BMA222E CS on IOB10
+	const bool nrf = ((pins_b & (1 << 11)) == 0) && ((dir_b & (1 << 11)) != 0); // nRF51822 CS on IOB11
+	if (flash != m_flash_cs)
 	{
-		m_flash_cs = selected;
-		m_spi_flash->cs_w(selected ? 0 : 1);
+		m_flash_cs = flash;
+		m_spi_flash->cs_w(flash ? 0 : 1);
 	}
+	if (accel != m_accel_cs)
+	{
+		m_accel_cs = accel;
+		m_accel->cs_w(accel ? 0 : 1);
+	}
+	if (nrf != m_nrf_cs)
+	{
+		m_nrf_cs = nrf;
+		m_nrf->cs_w(nrf ? 0 : 1);
+	}
+}
+
+void furby_connect_state::update_controls()
+{
+	// Active-low antenna/tongue/tail switches on IOA8..IOA13.
+	const u16 in0 = m_io[0]->read();
+	static constexpr u16 kPortAMasks[] = { 0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000 };
+	for (u16 mask : kPortAMasks)
+	{
+		if ((in0 & mask) == 0)
+			m_maincpu->gpio_drive_input(0, mask, 0);
+		else
+			m_maincpu->gpio_release_input(0, mask);
+	}
+
+	// Active-high production test contact on IOB14.
+	if (m_io[1]->read() & 0x4000)
+		m_maincpu->gpio_drive_input(1, 0x4000, 0x4000);
+	else
+		m_maincpu->gpio_release_input(1, 0x4000);
+
+	// Capacitive touch pads on the daughterboard (command C0).
+	const u16 in2 = m_io[2]->read();
+	u8 caps = 0;
+	if (in2 & 0x0001) caps |= 0x01; // head
+	if (in2 & 0x0002) caps |= 0x02; // tummy
+	if (in2 & 0x0004) caps |= 0x04; // left side
+	if (in2 & 0x0008) caps |= 0x08; // right side
+	m_daughterboard->set_caps(caps);
 }
 
 void furby_connect_state::gpio_changed(unsigned port, u16 before, u16 after)
 {
-	update_flash_cs();
+	update_spi_cs();
+	m_daughterboard->pin_change(port, before, after);
+}
+
+void furby_connect_state::nrf_ready_w(int state)
+{
+	m_maincpu->gpio_drive_input(2, 0x0800, state ? 0x0800 : 0);
+}
+
+void furby_connect_state::daughterboard_miso_w(int state)
+{
+	m_maincpu->gpio_drive_input(2, 0x0100, state ? 0x0100 : 0);
 }
 
 void furby_connect_state::spi_out(u8 data)
 {
-	if (!m_flash_cs)
+	u8 miso = 0xff;
+	if (m_nrf_cs)
+		miso = m_nrf->transfer(data);
+	if (m_flash_cs)
 	{
-		m_maincpu->recieve_spi_fifo_data(0xff);
-		return;
+		m_spi_flash->write(data);
+		miso = m_spi_flash->read();
 	}
-	m_spi_flash->write(data);
-	m_maincpu->recieve_spi_fifo_data(m_spi_flash->read());
+	if (m_accel_cs)
+		miso = m_accel->transfer(data);
+	m_maincpu->recieve_spi_fifo_data(miso);
 }
 
 void furby_connect_state::spi_reset(u8 data)
@@ -162,18 +235,26 @@ void furby_connect_state::machine_start()
 	m_spi_flash->set_rom_ptr(memregion("spi")->base());
 	m_spi_flash->set_rom_size(memregion("spi")->bytes());
 	m_flash_cs = false;
-	update_flash_cs();
+	m_accel_cs = false;
+	m_nrf_cs = false;
+	update_spi_cs();
 }
 
 void furby_connect_state::machine_reset()
 {
 	gcm394_game_state::machine_reset();
 	m_flash_cs = false;
-	update_flash_cs();
+	m_accel_cs = false;
+	m_nrf_cs = false;
+	update_spi_cs();
+	m_nrf->resync_outputs();
+	m_daughterboard->resync_outputs();
+	update_controls();
 }
 
 u32 furby_connect_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
+	update_controls();
 	bitmap.fill(0x000000, cliprect);
 
 	// Eye backlight is IOB13: the firmware drives it high to light the
@@ -259,16 +340,40 @@ void furby_connect_state::furby_connect(machine_config &config)
 	m_spi_flash->set_jedec_capacity(0x14);
 	m_spi_flash->set_single_byte_status_read();
 
+	BMA222E(config, m_accel);
+	m_accel->set_gravity(0.0, -1.0, 0.0);
+
+	FURBY_NORDIC_SPI_LINK(config, m_nrf);
+	m_nrf->ready_cb().set(FUNC(furby_connect_state::nrf_ready_w));
+
+	FURBY_DAUGHTERBOARD(config, m_daughterboard);
+	m_daughterboard->miso_cb().set(FUNC(furby_connect_state::daughterboard_miso_w));
+
 	TOSHIBA_TC58BVG0S3(config, m_nand);
 }
 
 static INPUT_PORTS_START( furby_connect )
 	PORT_START("IN0")
-	PORT_BIT( 0xffff, IP_ACTIVE_HIGH, IPT_UNUSED )
+	PORT_BIT( 0x0100, IP_ACTIVE_LOW, IPT_JOYSTICK_UP )    PORT_CODE(KEYCODE_UP)    PORT_NAME("Antenna Up")
+	PORT_BIT( 0x0200, IP_ACTIVE_LOW, IPT_JOYSTICK_DOWN )  PORT_CODE(KEYCODE_DOWN)  PORT_NAME("Antenna Down")
+	PORT_BIT( 0x0400, IP_ACTIVE_LOW, IPT_JOYSTICK_LEFT )  PORT_CODE(KEYCODE_LEFT)  PORT_NAME("Antenna Left")
+	PORT_BIT( 0x0800, IP_ACTIVE_LOW, IPT_JOYSTICK_RIGHT ) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Antenna Right")
+	PORT_BIT( 0x1000, IP_ACTIVE_LOW, IPT_BUTTON1 )        PORT_CODE(KEYCODE_Z)     PORT_NAME("Tongue")
+	PORT_BIT( 0x2000, IP_ACTIVE_LOW, IPT_BUTTON2 )        PORT_CODE(KEYCODE_X)     PORT_NAME("Tail")
+	PORT_BIT( 0x00ff, IP_ACTIVE_LOW, IPT_UNUSED )
+	PORT_BIT( 0xc000, IP_ACTIVE_LOW, IPT_UNUSED )
+
 	PORT_START("IN1")
-	PORT_BIT( 0xffff, IP_ACTIVE_HIGH, IPT_UNUSED )
+	PORT_BIT( 0x4000, IP_ACTIVE_HIGH, IPT_BUTTON3 ) PORT_CODE(KEYCODE_7) PORT_NAME("Test Contact")
+	PORT_BIT( 0x3fff, IP_ACTIVE_HIGH, IPT_UNUSED )
+	PORT_BIT( 0x8000, IP_ACTIVE_HIGH, IPT_UNUSED )
+
 	PORT_START("IN2")
-	PORT_BIT( 0xffff, IP_ACTIVE_HIGH, IPT_UNUSED )
+	PORT_BIT( 0x0001, IP_ACTIVE_HIGH, IPT_BUTTON4 ) PORT_CODE(KEYCODE_8)     PORT_NAME("Touch Head")
+	PORT_BIT( 0x0002, IP_ACTIVE_HIGH, IPT_BUTTON5 ) PORT_CODE(KEYCODE_9)     PORT_NAME("Touch Tummy")
+	PORT_BIT( 0x0004, IP_ACTIVE_HIGH, IPT_BUTTON6 ) PORT_CODE(KEYCODE_0)     PORT_NAME("Touch Left Side")
+	PORT_BIT( 0x0008, IP_ACTIVE_HIGH, IPT_BUTTON7 ) PORT_CODE(KEYCODE_MINUS) PORT_NAME("Touch Right Side")
+	PORT_BIT( 0xfff0, IP_ACTIVE_HIGH, IPT_UNUSED )
 INPUT_PORTS_END
 
 ROM_START( furby_connect )
