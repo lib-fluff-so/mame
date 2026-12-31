@@ -269,7 +269,7 @@ bool unsp_device::do_basic_alu_ops(const uint16_t &op0, uint32_t &lres, uint16_t
 	{
 		lres = r0 + r1;
 		if (update_flags)
-			update_nzsc(lres, r0, r1);
+			update_nzsc(lres, r0, r1, 0);
 		break;
 	}
 	case 0x01: // Add w/ carry
@@ -277,26 +277,26 @@ bool unsp_device::do_basic_alu_ops(const uint16_t &op0, uint32_t &lres, uint16_t
 		uint32_t c = (m_core->m_r[REG_SR] & UNSP_C) ? 1 : 0;
 		lres = r0 + r1 + c;
 		if (update_flags)
-			update_nzsc(lres, r0, r1);
+			update_nzsc(lres, r0, r1, int(c));
 		break;
 	}
 	case 0x02: // Subtract
 		lres = r0 + (uint16_t)(~r1) + uint32_t(1);
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1);
+			update_nzsc(lres, r0, ~r1, 1);
 		break;
 	case 0x03: // Subtract w/ carry
 	{
 		uint32_t c = (m_core->m_r[REG_SR] & UNSP_C) ? 1 : 0;
 		lres = r0 + (uint16_t)(~r1) + c;
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1);
+			update_nzsc(lres, r0, ~r1, int(c));
 		break;
 	}
 	case 0x04: // Compare
 		lres = r0 + (uint16_t)(~r1) + uint32_t(1);
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1);
+			update_nzsc(lres, r0, ~r1, 1);
 		return false;
 	case 0x06: // Negate
 		lres = -r1;

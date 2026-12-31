@@ -432,10 +432,11 @@ void unsp_device::state_import(const device_state_entry &entry)
 
 /*****************************************************************************/
 
-void unsp_device::update_nzsc(uint32_t value, uint16_t r0, uint16_t r1)
+void unsp_device::update_nzsc(uint32_t value, uint16_t r0, uint16_t r1, int cin)
 {
 	m_core->m_r[REG_SR] &= ~(UNSP_N | UNSP_Z | UNSP_S | UNSP_C);
-	if (BIT(value, 16) != BIT((r0 ^ r1), 15))
+	const int32_t sres = int32_t(int16_t(r0)) + int32_t(int16_t(r1)) + cin;
+	if (sres < 0)
 		m_core->m_r[REG_SR] |= UNSP_S;
 	if (BIT(value, 15))
 		m_core->m_r[REG_SR] |= UNSP_N;
@@ -584,6 +585,7 @@ void unsp_device::execute_run()
 
 	while (m_core->m_icount >= 0)
 	{
+		check_irqs();
 		debugger_instruction_hook(UNSP_LPC);
 		const uint32_t op = read16(UNSP_LPC);
 
@@ -603,11 +605,6 @@ void unsp_device::execute_run()
 		add_lpc(1);
 
 		execute_one(op);
-
-		if (op != 0x9a98)
-		{
-			check_irqs();
-		}
 	}
 }
 
@@ -675,7 +672,7 @@ void unsp_device::set_fr(uint16_t fr)
 		std::swap<uint32_t>(m_core->m_r[REG_R4], m_core->m_secbank[REG_SR4]);
 	}
 	m_core->m_fra = BIT(fr, 12);
-	m_core->m_fir_move = BIT(fr, 11);
+	m_core->m_fir_move = !BIT(fr, 11); // FR bit 11 = 0 means FIR_MOV on
 	m_core->m_sb = (fr >> 7) & 0xf;
 	m_core->m_enable_fiq = BIT(fr, 6);
 	m_core->m_enable_irq = BIT(fr, 5);
@@ -688,7 +685,7 @@ uint16_t unsp_device::get_fr()
 	uint16_t fr = m_core->m_aq << 14;
 	fr |= m_core->m_bnk << 13;
 	fr |= m_core->m_fra << 12;
-	fr |= m_core->m_fir_move << 11;
+	fr |= (!m_core->m_fir_move) << 11;
 	fr |= m_core->m_sb << 7;
 	fr |= m_core->m_enable_fiq << 6;
 	fr |= m_core->m_enable_irq << 5;

@@ -236,7 +236,7 @@ protected:
 	void execute_fxxx_100_group(uint16_t op);
 	virtual void execute_extended_group(uint16_t op);
 	virtual void execute_exxx_group(uint16_t op);
-	void execute_muls(const uint16_t rd, const uint16_t rs, bool sd, bool ss, uint16_t size);
+	void execute_muls(const uint16_t rd, const uint16_t rs, const uint16_t size, bool sd, bool ss);
 	void unimplemented_opcode(uint16_t op);
 	void unimplemented_opcode(uint16_t op, uint16_t ximm);
 	void unimplemented_opcode(uint16_t op, uint16_t ximm, uint16_t ximm_2);
@@ -258,7 +258,7 @@ protected:
 	uint16_t pop(uint32_t *reg);
 
 	void update_nz(uint32_t value);
-	void update_nzsc(uint32_t value, uint16_t r0, uint16_t r1);
+	void update_nzsc(uint32_t value, uint16_t r0, uint16_t r1, int cin = 0);
 	bool do_basic_alu_ops(const uint16_t& op0, uint32_t& lres, uint16_t& r0, uint16_t& r1, uint32_t& r2, bool update_flags);
 
 private:

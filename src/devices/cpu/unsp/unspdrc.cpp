@@ -101,7 +101,7 @@ void unsp_device::cfunc_muls()
 	const uint16_t size = ((op >> 3) & 15) ? ((op >> 3) & 15) : 16;
 	const uint16_t rd = (op >> 9) & 7;
 	const uint16_t rs = op & 7;
-	execute_muls(rd, rs, true, true, size);
+	execute_muls(rd, rs, size, true, true);
 }
 
 static void ccfunc_muls(void *param)

@@ -248,7 +248,9 @@ void unsp_12_device::execute_exxx_group(uint16_t op)
 		// MULS uu: MR = [Rd]*[Rs], N
 		const uint16_t rd = (op >> 9) & 7;
 		const uint16_t rs = op & 7;
-		execute_muls(rd, rs, false, false, (op >> 3) & 0xf);
+		const uint16_t size = ((op >> 3) & 0xf) ? ((op >> 3) & 0xf) : 16;
+		m_core->m_icount -= 12;
+		execute_muls(rd, rs, size, false, false);
 		return;
 	}
 	else if (((op & 0xf188) == 0xe108))
