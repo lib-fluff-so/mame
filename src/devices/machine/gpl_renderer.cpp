@@ -13,7 +13,10 @@ gpl_renderer_device::gpl_renderer_device(const machine_config &mconfig, device_t
 	device_t(mconfig, type, tag, owner, clock),
 	m_space_read_cb(*this, 0),
 	m_cpuspace(*this, finder_base::DUMMY_TAG, -1),
-	m_cs_space(*this, finder_base::DUMMY_TAG, -1)
+	m_cs_space(*this, finder_base::DUMMY_TAG, -1),
+	m_csbase(0),
+	m_has_transformation_modes(false),
+	m_has_3d_sprites(false)
 {
 }
 
@@ -46,6 +49,9 @@ void gpl_renderer_device::device_start()
 
 	save_item(NAME(m_video_regs_2a));
 
+	save_item(NAME(m_video_regs_28));
+	save_item(NAME(m_video_regs_29));
+
 	save_item(NAME(m_video_regs_30));
 	save_item(NAME(m_video_regs_3c));
 
@@ -67,6 +73,9 @@ void gpl_renderer_device::device_reset()
 	m_video_regs_1e = 0x0000;
 
 	m_video_regs_2a = 0x0000;
+
+	m_video_regs_28 = 0x0400;
+	m_video_regs_29 = 0x0000;
 
 	m_video_regs_30 = 0x0000;
 	m_video_regs_3c = 0x0020;
@@ -330,6 +339,7 @@ void gpl_renderer_device::draw_sprite(bool read_from_csspace, int extended_sprit
 {
 	uint32_t tilegfxdata_addr = spritegfxdata_addr;
 	uint32_t tile = spriteram[base_addr + 0];
+	uint32_t const raw_tile = tile;
 	int16_t x = spriteram[base_addr + 1];
 	int16_t y = spriteram[base_addr + 2];
 	uint16_t attr = spriteram[base_addr + 3];
@@ -400,6 +410,7 @@ void gpl_renderer_device::draw_sprite(bool read_from_csspace, int extended_sprit
 	// 7401 - AAAA AAXX XXXX XXXX (A = Angle or Y1[5:0], X = Xpos/X0[9:0])
 	// 7402 - ZZZZ ZZYY YYYY YYYY (Z = Zoom, or Y2[5:0], Y = Ypos/Y0[9:0])
 	// 7403 - pbDD PPPP VVHH FFCC (p = Palette Bank, b = blend, D = depth, P = palette, V = vertical size, H = horizontal size, F = flip, C = colour)
+	uint16_t attr1word = 0;
 	if (m_video_regs_7f & 0x0200) // 'virtual 3D' sprite mode (GPAC800 / GPL16250 only) has 4 extra entries per sprite
 	{
 		// 2nd sprite bank is...
@@ -416,6 +427,7 @@ void gpl_renderer_device::draw_sprite(bool read_from_csspace, int extended_sprit
 		flip_x = false;
 		flip_y = false;
 
+		attr1word = spriteram[(base_addr)+0x400];
 		tile |= (spriteram[(base_addr)+0x400] & 0x00ff) << 16;
 		blendlevel = ((spriteram[(base_addr)+0x400] & 0x3f00) >> 8);
 	}
@@ -426,6 +438,7 @@ void gpl_renderer_device::draw_sprite(bool read_from_csspace, int extended_sprit
 		// ....
 
 		// before or after the 0 tile check?
+		attr1word = spriteram[(base_addr / 4) + 0x400];
 		tile |= (spriteram[(base_addr / 4) + 0x400] & 0x00ff) << 16;
 		blendlevel = ((spriteram[(base_addr / 4) + 0x400] & 0x3f00) >> 8);
 	}
@@ -460,6 +473,250 @@ void gpl_renderer_device::draw_sprite(bool read_from_csspace, int extended_sprit
 	// the Circuit Racing game in PDC100 needs this or some graphics have bad colours at the edges when turning as it leaves stray lower bits set
 	palette_offset >>= nc_bpp;
 	palette_offset <<= nc_bpp;
+
+	// GPL1625xVA/VB sprite transforms: 'virtual 3D' quads (mode 0x0200 of
+	// 0x707f), rotate (0x0040 of 0x7042, 64 steps of 5.625 degrees clockwise) and
+	// zoom (0x0080, 6 bit level), plus mosaic (0x0020 with the shift in the second
+	// sprite bank word)
+	if (m_has_transformation_modes)
+	{
+		const bool sp25d_mode = m_has_3d_sprites && (m_video_regs_7f & 0x0200) && ((attr & 0x000c) != 0x000c);
+		const bool ext_layout = (m_video_regs_42 & 0x0010) == 0x0010;
+		const bool rot_enabled = (m_video_regs_42 & 0x0040) != 0;
+		const bool zoom_enabled = (m_video_regs_42 & 0x0080) != 0;
+		const bool mosaic_enabled = (m_video_regs_42 & 0x0020) != 0;
+		const uint8_t rot_level = (spriteram[base_addr + 1] >> 10) & 0x3f;
+		const uint8_t zoom_level = (spriteram[base_addr + 2] >> 10) & 0x3f;
+
+		auto decode_zoom = [](uint8_t z) -> double
+		{
+			if (z == 0)
+				return 1.0;
+			if (z < 32)
+				return double(z) / 32.0;
+			return double(int(z) - 28) / 4.0;
+		};
+		const double zoom_scale = zoom_enabled ? decode_zoom(zoom_level) : 1.0;
+		const int mosaic_shift = mosaic_enabled ? ((attr1word >> 14) & 3) : 0;
+		const bool need_affine = sp25d_mode || (rot_enabled && rot_level != 0) || (zoom_enabled && zoom_scale != 1.0) || (mosaic_shift != 0);
+
+		if (need_affine)
+		{
+			uint32_t affine_tile = raw_tile;
+			if (sp25d_mode)
+				affine_tile |= uint32_t(attr1word & 0x00ff) << 16;
+			else if (ext_layout)
+				affine_tile |= uint32_t(attr1word & 0x01ff) << 16;
+
+			const uint32_t affine_words_per_tile = ext_layout ? 8 : bits_per_row * tile_h;
+			const bool blend = (attr & 0x4000) != 0;
+			const bool sp25d_enabled = (m_video_regs_7f & 0x0200) != 0;
+			const bool affine_flip_x = !sp25d_enabled && (attr & 0x0004) != 0;
+			const bool affine_flip_y = !sp25d_enabled && (attr & 0x0008) != 0;
+
+			uint8_t affine_blendlevel = s_blend_levels[m_video_regs_2a & 3];
+			if (ext_layout)
+				affine_blendlevel = (attr1word & 0x3e00) >> 9;
+
+			const uint32_t tw = tile_w;
+			const uint32_t th = tile_h;
+			const uint32_t masked_tilegfx = tilegfxdata_addr & 0x7ffffff;
+
+			auto read_gfx_word = [&](uint32_t addr) -> uint16_t
+			{
+				uint16_t b;
+				if (!read_from_csspace)
+					b = spc.read_word(addr & 0x3fffff);
+				else
+				{
+					const uint32_t a = addr & 0x7ffffff;
+					if (a < m_csbase)
+						b = m_cpuspace->read_word(a);
+					else
+						b = m_cs_space->read_word(a - m_csbase);
+				}
+				return (b << 8) | (b >> 8);
+			};
+
+			auto plot_sprite_pixel = [&](int dest_x, uint32_t src_x, uint32_t src_y)
+			{
+				if (dest_x < cliprect.min_x || dest_x > cliprect.max_x)
+					return;
+				if (src_x >= tw || src_y >= th)
+					return;
+				const uint32_t local_x = affine_flip_x ? ((tw - 1) - src_x) : src_x;
+				const uint32_t local_y = affine_flip_y ? ((th - 1) - src_y) : src_y;
+				const uint32_t row_base = masked_tilegfx + affine_words_per_tile * affine_tile + bits_per_row * local_y;
+				const uint32_t bitpos = local_x * nc_bpp;
+				const uint32_t word_index = bitpos >> 4;
+				const uint32_t bit_in_word = bitpos & 0x0f;
+				uint32_t bits = uint32_t(read_gfx_word(row_base + word_index)) << 16;
+				if ((bit_in_word + nc_bpp) > 16)
+					bits |= read_gfx_word(row_base + word_index + 1);
+				const uint32_t shift = 32 - bit_in_word - nc_bpp;
+				const uint32_t pixel = (bits >> shift) & ((1 << nc_bpp) - 1);
+				const uint16_t rgb = paletteram[palette_offset + pixel];
+				if (!(rgb & 0x8000))
+				{
+					if (blend && !(m_linebuf[dest_x] & 0x8000))
+					{
+						m_linebuf[dest_x] = (mix_channel((uint8_t)(m_linebuf[dest_x] >> 10) & 0x1f, (rgb >> 10) & 0x1f, affine_blendlevel) << 10) |
+											(mix_channel((uint8_t)(m_linebuf[dest_x] >> 5) & 0x1f, (rgb >> 5) & 0x1f, affine_blendlevel) << 5) |
+											(mix_channel((uint8_t)(m_linebuf[dest_x] >> 0) & 0x1f, (rgb >> 0) & 0x1f, affine_blendlevel) << 0);
+					}
+					else
+					{
+						m_linebuf[dest_x] = rgb;
+					}
+				}
+			};
+
+			auto sx10 = [](int v) -> int
+			{
+				v &= 0x3ff;
+				if (v & 0x200)
+					v -= 0x400;
+				return v;
+			};
+
+			if (sp25d_mode)
+			{
+				const uint16_t b0w1 = spriteram[base_addr + 1];
+				const uint16_t b0w2 = spriteram[base_addr + 2];
+				const uint16_t b1w1 = spriteram[0x400 + base_addr + 1];
+				const uint16_t b1w2 = spriteram[0x400 + base_addr + 2];
+				const uint16_t b1w3 = spriteram[0x400 + base_addr + 3];
+
+				int vx[4], vy[4];
+				vx[0] = sx10(b0w1);
+				vx[1] = sx10(b1w1);
+				vx[2] = sx10(b1w2);
+				vx[3] = sx10(b1w3);
+				vy[0] = sx10(b0w2);
+				vy[1] = sx10(int((b0w1 >> 10) & 0x3f) | (int((b1w2 >> 10) & 0x0f) << 6));
+				vy[2] = sx10(int((b0w2 >> 10) & 0x3f) | (int((b1w3 >> 10) & 0x0f) << 6));
+				int y3 = int((b1w1 >> 10) & 0x3f) | (int((b1w2 >> 14) & 0x03) << 6) | (int((b1w3 >> 14) & 0x03) << 8);
+				vy[3] = sx10(y3);
+
+				double px2[4], py2[4];
+				for (int i = 0; i < 4; i++)
+				{
+					if (!(m_video_regs_42 & 0x0002))
+					{
+						px2[i] = double(highres ? 320 : 160) + double(vx[i]);
+						py2[i] = double(highres ? 255 : 127) - double(vy[i]);
+					}
+					else
+					{
+						px2[i] = double(vx[i]);
+						py2[i] = double(vy[i]);
+					}
+				}
+
+				auto raster_tri = [&](int ia, int ib, int ic, double txa, double tya, double txb, double tyb, double txc, double tyc, int shared_edge)
+				{
+					const double x0 = px2[ia], y0 = py2[ia];
+					const double x1 = px2[ib], y1 = py2[ib];
+					const double x2 = px2[ic], y2 = py2[ic];
+					const double den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+					if (fabs(den) < 1e-9)
+						return;
+					const double minx_d = floor(fmin(x0, fmin(x1, x2))) - 1.0;
+					const double maxx_d = ceil(fmax(x0, fmax(x1, x2))) + 1.0;
+					const double miny_d = floor(fmin(y0, fmin(y1, y2))) - 1.0;
+					const double maxy_d = ceil(fmax(y0, fmax(y1, y2))) + 1.0;
+					if (double(scanline) + 0.5 < miny_d || double(scanline) + 0.5 > maxy_d)
+						return;
+					const int minx = int(fmax(double(cliprect.min_x), minx_d));
+					const int maxx = int(fmin(double(cliprect.max_x), maxx_d));
+					const double absden = fabs(den);
+					// conservative 0.5px edge expansion (non-shared edges only) so
+					// adjacent transformed quads do not leave 1px gaps between them
+					const double tol0 = 0.5 * hypot(x1 - x2, y1 - y2) / absden;
+					const double tol1 = 0.5 * hypot(x2 - x0, y2 - y0) / absden;
+					const double tol2 = 0.5 * hypot(x0 - x1, y0 - y1) / absden;
+					const double py = double(scanline) + 0.5;
+					for (int xx = minx; xx <= maxx; xx++)
+					{
+						const double px = double(xx) + 0.5;
+						const double b0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / den;
+						const double b1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / den;
+						const double b2 = 1.0 - b0 - b1;
+						const double lim0 = -tol0;
+						const double lim1 = (shared_edge == 2) ? 0.0 : -tol1;
+						const double lim2 = (shared_edge == 3) ? 1e-6 : -tol2;
+						if (b0 >= lim0 && b1 >= lim1 && b2 >= lim2)
+						{
+							const double tx = b0 * txa + b1 * txb + b2 * txc;
+							const double ty = b0 * tya + b1 * tyb + b2 * tyc;
+							int ix = int(floor(tx));
+							int iy = int(floor(ty));
+							if (ix < 0) ix = 0; else if (ix >= int(tw)) ix = int(tw) - 1;
+							if (iy < 0) iy = 0; else if (iy >= int(th)) iy = int(th) - 1;
+							plot_sprite_pixel(xx, uint32_t(ix), uint32_t(iy));
+						}
+					}
+				};
+
+				raster_tri(0, 1, 2, 0.0, 0.0, double(tw), 0.0, double(tw), double(th), 2); // b1 is the shared diagonal
+				raster_tri(0, 2, 3, 0.0, 0.0, double(tw), double(th), 0.0, double(th), 3); // b2 is the shared diagonal
+				return;
+			}
+
+			int16_t rx = int16_t(spriteram[base_addr + 1] & 0x03ff);
+			int16_t ry = int16_t(spriteram[base_addr + 2] & 0x03ff);
+			if (!(m_video_regs_42 & 0x0002))
+			{
+				rx = ((screenwidth / 2) + rx) - tw / 2;
+				ry = ((screenheight / 2) - ry) - th / 2;
+			}
+			const int xleft = rx & xmask;
+			const int yleft = ry & xmask;
+			const double cx0 = double(xleft) + double(tw) / 2.0;
+			const double cy0 = double(yleft) + double(th) / 2.0;
+
+			double angle = 0.0;
+			if (rot_enabled)
+				angle = double(rot_level) * (2.0 * 3.14159265358979323846 / 64.0);
+			const double ca = cos(angle);
+			const double sa = sin(angle);
+			const double inv_scale = 1.0 / zoom_scale;
+			const double xext = zoom_scale * (fabs(ca) * double(tw) / 2.0 + fabs(sa) * double(th) / 2.0) + 8.0;
+			const double yext = zoom_scale * (fabs(sa) * double(tw) / 2.0 + fabs(ca) * double(th) / 2.0) + 8.0;
+			const int msize = mosaic_shift ? (1 << mosaic_shift) : 1;
+			const int pxperiod = xmask + 1;
+			const int pyperiod = xmask + 1;
+
+			for (int yshift = -1; yshift <= 1; yshift++)
+			{
+				const double cy = cy0 + double(yshift * pyperiod);
+				if (double(scanline) < cy - yext || double(scanline) > cy + yext)
+					continue;
+				for (int xshift = -1; xshift <= 1; xshift++)
+				{
+					const double cx = cx0 + double(xshift * pxperiod);
+					if (double(cliprect.max_x) < cx - xext || double(cliprect.min_x) > cx + xext)
+						continue;
+					const int minx = int(fmax(double(cliprect.min_x), floor(cx - xext)));
+					const int maxx = int(fmin(double(cliprect.max_x), ceil(cx + xext)));
+					for (int xx = minx; xx <= maxx; xx++)
+					{
+						const double py = mosaic_shift ? (double(scanline & ~(msize - 1)) + 0.5) : (double(scanline) + 0.5);
+						const double px = mosaic_shift ? (double(xx & ~(msize - 1)) + 0.5) : (double(xx) + 0.5);
+						const double dx = px - cx;
+						const double dy = py - cy;
+						const double tx = double(tw) / 2.0 + (ca * dx + sa * dy) * inv_scale;
+						const double ty = double(th) / 2.0 + (-sa * dx + ca * dy) * inv_scale;
+						const int ix = int(floor(tx));
+						const int iy = int(floor(ty));
+						if (ix >= 0 && ix < int(tw) && iy >= 0 && iy < int(th))
+							plot_sprite_pixel(xx, uint32_t(ix), uint32_t(iy));
+					}
+				}
+			}
+			return;
+		}
+	}
 
 	if (firstline < lastline)
 	{
@@ -519,7 +776,7 @@ void gpl_renderer_device::new_line(const rectangle &cliprect)
 	}
 }
 
-void gpl_renderer_device::draw_page(bool read_from_csspace, uint32_t palbank, const rectangle &cliprect, uint32_t scanline, int priority, uint16_t tilegfxdata_addr_msb, uint16_t tilegfxdata_addr, uint16_t *scrollregs, uint16_t *tilemapregs, address_space &spc, uint16_t *paletteram, uint16_t *scrollram, uint32_t which)
+void gpl_renderer_device::draw_page(bool read_from_csspace, uint32_t palbank, const rectangle &cliprect, uint32_t scanline, int priority, uint16_t tilegfxdata_addr_msb, uint16_t tilegfxdata_addr, uint16_t *scrollregs, uint16_t *tilemapregs, address_space &spc, uint16_t *paletteram, uint16_t *scrollram, uint32_t which, uint16_t *compram, uint16_t *bank1ram)
 {
 	const uint32_t attr = tilemapregs[0];
 	const uint32_t ctrl = tilemapregs[1];
@@ -544,6 +801,267 @@ void gpl_renderer_device::draw_page(bool read_from_csspace, uint32_t palbank, co
 	else // FREE == 0 (default / legacy)
 	{
 		tilegfxdata_addr_full = tilegfxdata_addr * 0x40;
+	}
+
+	// GPL162xx text effects: HCMP/VCMP on text 1/2, rotate on text 3/4
+	if (m_has_transformation_modes)
+	{
+		const uint32_t text_mode = (ctrl >> 5) & 3;
+		const bool text_affine = (which == 2 && (text_mode == 1 || text_mode == 2)) || (which == 3 && text_mode == 1);
+		const bool text_hvcmp = (which == 0 && text_mode != 0) || (which == 1 && text_mode == 2);
+
+		if (text_affine || text_hvcmp)
+		{
+			const bool highres = (m_video_regs_7f & 0x0010) != 0;
+			const uint32_t screenwidth = highres ? 640 : 320;
+			const uint32_t text_width = (attr & 0x8000) ? 1024 : 512;
+			const uint32_t text_height = ((attr & 0x8000) ? 512 : 256) * ((attr & 0x4000) ? 2 : 1);
+			const uint32_t tile_width = (attr & 0x0030) >> 4;
+			const uint32_t tile_h = 8 << ((attr & 0x00c0) >> 6);
+			const uint32_t tile_w = 8 << tile_width;
+			const uint32_t tile_count_x = text_width / tile_w;
+			const uint32_t bpp = attr & 0x0003;
+			const uint32_t nc_bpp = ((bpp) + 1) << 1;
+			const uint32_t bits_per_row = nc_bpp * tile_w / 16;
+			const bool tx_direct = (m_video_regs_7f & 0x0004) != 0;
+			const uint32_t words_per_tile = tx_direct ? 8 : bits_per_row * tile_h;
+			const uint32_t tilemap_rambase = tilemapregs[2];
+			const uint32_t exattributemap_rambase = tilemapregs[3];
+			const int xscroll = scrollregs[0];
+			const int yscroll = scrollregs[1];
+			const int xoffset = (which >= 2) ? (scrollregs[2] & 0x0fff) : 0;
+			const int yoffset = (which >= 2) ? (scrollregs[3] & 0x0fff) : 0;
+			const bool upperpalselect = (tilegfxdata_addr_msb & 0x8000) != 0;
+			const uint32_t gfx_addr = tilegfxdata_addr_full & 0x7ffffff;
+
+			static const uint8_t s_blend_levels[4] = { 0x08, 0x10, 0x18, 0x20 };
+			const uint8_t blendlevel = s_blend_levels[m_video_regs_2a & 3];
+
+			auto read_gfx_word = [&](uint32_t addr) -> uint16_t
+			{
+				uint16_t b;
+				if (!read_from_csspace)
+				{
+					b = spc.read_word(addr & 0x3fffff);
+				}
+				else
+				{
+					const uint32_t a = addr & 0x7ffffff;
+					if (a < m_csbase)
+						b = m_cpuspace->read_word(a);
+					else
+						b = m_cs_space->read_word(a - m_csbase);
+				}
+				return (b << 8) | (b >> 8);
+			};
+
+			auto plot_text_pixel = [&](int dest_x, uint32_t src_x, uint32_t src_y)
+			{
+				if (dest_x < cliprect.min_x || dest_x > cliprect.max_x)
+					return;
+
+				const uint32_t tile_x = src_x / tile_w;
+				const uint32_t tile_y = src_y / tile_h;
+				const uint32_t tile_scanline = src_y % tile_h;
+				const uint32_t tile_address = tile_x + (tile_count_x * tile_y);
+
+				uint32_t tile = (ctrl & 0x0004) ? spc.read_word(tilemap_rambase) : spc.read_word(tilemap_rambase + tile_address);
+				if (!tile)
+				{
+					if (m_video_regs_7f & 0x0002)
+						return;
+				}
+
+				uint32_t tileattr = attr;
+				uint32_t tilectrl = ctrl;
+
+				if (tx_direct)
+				{
+					uint16_t exattribute = (tilectrl & 0x0004) ? spc.read_word(exattributemap_rambase) : spc.read_word(exattributemap_rambase + tile_address / 2);
+					if (tile_x & 1)
+						exattribute >>= 8;
+					else
+						exattribute &= 0x00ff;
+					tile |= uint32_t(exattribute & 0xff) << 16;
+				}
+				else if ((tilectrl & 2) == 0)
+				{
+					uint16_t exattribute = (tilectrl & 0x0004) ? spc.read_word(exattributemap_rambase) : spc.read_word(exattributemap_rambase + tile_address / 2);
+					if (tile_x & 1)
+						exattribute >>= 8;
+					else
+						exattribute &= 0x00ff;
+
+					tileattr &= ~0x000c;
+					tileattr |= (exattribute >> 2) & 0x000c;
+					tileattr &= ~0x0f00;
+					tileattr |= (exattribute << 8) & 0x0f00;
+					tilectrl &= ~0x0100;
+					tilectrl |= (exattribute << 2) & 0x0100;
+				}
+
+				const bool blend = (tilectrl & 0x0100) != 0;
+				const bool flip_x = (tileattr & 0x0004) != 0;
+				const bool flip_y = (tileattr & 0x0008) != 0;
+
+				uint32_t palette_offset = (tileattr & 0x0f00) >> 4;
+				if (upperpalselect)
+					palette_offset |= 0x200;
+				palette_offset >>= nc_bpp;
+				palette_offset <<= nc_bpp;
+
+				uint32_t local_x = src_x % tile_w;
+				if (flip_x)
+					local_x = (tile_w - 1) - local_x;
+				uint32_t local_y = flip_y ? ((tile_h - 1) - tile_scanline) : tile_scanline;
+
+				const uint32_t row_base = gfx_addr + words_per_tile * tile + bits_per_row * local_y;
+				const uint32_t bitpos = local_x * nc_bpp;
+				const uint32_t word_index = bitpos >> 4;
+				const uint32_t bit_in_word = bitpos & 0x0f;
+				uint32_t bits = uint32_t(read_gfx_word(row_base + word_index)) << 16;
+				if ((bit_in_word + nc_bpp) > 16)
+					bits |= read_gfx_word(row_base + word_index + 1);
+				const uint32_t shift = 32 - bit_in_word - nc_bpp;
+				const uint32_t pixel = (bits >> shift) & ((1 << nc_bpp) - 1);
+
+				uint16_t rgb = paletteram[palette_offset + pixel];
+				if (!(rgb & 0x8000))
+				{
+					if (blend && !(m_linebuf[dest_x] & 0x8000))
+					{
+						m_linebuf[dest_x] = (mix_channel((uint8_t)(m_linebuf[dest_x] >> 10) & 0x1f, (rgb >> 10) & 0x1f, blendlevel) << 10) |
+											(mix_channel((uint8_t)(m_linebuf[dest_x] >> 5) & 0x1f, (rgb >> 5) & 0x1f, blendlevel) << 5) |
+											(mix_channel((uint8_t)(m_linebuf[dest_x] >> 0) & 0x1f, (rgb >> 0) & 0x1f, blendlevel) << 0);
+					}
+					else
+					{
+						m_linebuf[dest_x] = rgb;
+					}
+				}
+			};
+
+			auto decode_cos_sin = [](uint16_t v) -> double
+			{
+				int s = v & 0x0fff;
+				if (s & 0x0800)
+					s -= 0x1000;
+				double r = s / 1024.0;
+				if (v & 0x1000)
+					r *= 64.0;
+				return r;
+			};
+
+			if (text_affine)
+			{
+				double cos_v = 0.0, sin_v = 0.0;
+				if (which == 2)
+				{
+					if (text_mode == 1)
+					{
+						if (!bank1ram)
+							return;
+						cos_v = decode_cos_sin(bank1ram[0]);
+						sin_v = decode_cos_sin(bank1ram[1]);
+					}
+					else
+					{
+						if (!bank1ram)
+							return;
+						const uint32_t line = highres ? (scanline / 2) : scanline;
+						if (line >= 240)
+							return;
+						cos_v = decode_cos_sin(bank1ram[line * 2]);
+						sin_v = decode_cos_sin(bank1ram[line * 2 + 1]);
+					}
+				}
+				else
+				{
+					cos_v = decode_cos_sin(m_video_regs_28);
+					sin_v = decode_cos_sin(m_video_regs_29);
+				}
+
+				const double dx_base = -double(xoffset);
+				const double dy = double(int32_t(scanline)) - double(yoffset);
+				for (int x = cliprect.min_x; x <= cliprect.max_x; x++)
+				{
+					const double dx = double(x) + dx_base;
+					const double sx = double(xscroll) + cos_v * dx + sin_v * dy;
+					const double sy = double(yscroll) - sin_v * dx + cos_v * dy;
+					const int ix = int(floor(sx));
+					const int iy = int(floor(sy));
+					if (ix < 0 || ix >= int(text_width) || iy < 0 || iy >= int(text_height))
+						continue;
+					plot_text_pixel(x, uint32_t(ix), uint32_t(iy));
+				}
+				return;
+			}
+
+			// HCMP / VCMP modes
+			const bool use_hcmp = (which == 0) && (text_mode == 1 || text_mode == 3);
+			const bool use_vcmp = ((which == 0) && (text_mode == 2 || text_mode == 3)) || ((which == 1) && (text_mode == 2));
+
+			int src_y = 0;
+			if (use_vcmp)
+			{
+				const int vcomp_offset = m_video_regs_1d & 0x01ff;
+				if (int(scanline) < vcomp_offset)
+					return;
+				const int vcomp_base = m_video_regs_1c & 0x01ff;
+				int vcomp_step = m_video_regs_1e & 0x01ff;
+				if (vcomp_step & 0x0100)
+					vcomp_step -= 0x0200;
+				const int vcomp_line = vcomp_base + (int(scanline) * vcomp_step) / (highres ? 512 : 256);
+				if (vcomp_line == 0)
+					return;
+				const double sy = double(yscroll) + (double(scanline - vcomp_offset) * vcomp_line) / 32.0;
+				src_y = int(floor(sy));
+				if (src_y < 0 || src_y >= int(text_height))
+					return;
+			}
+			else
+			{
+				src_y = (int(scanline) + yscroll) & (text_height - 1);
+			}
+
+			if (use_hcmp)
+			{
+				uint16_t hval = compram ? compram[highres ? (scanline / 2) : scanline] : 0x0080;
+				int hcmp = hval & 0x00ff;
+				if (hcmp == 0 || hcmp > 128)
+					hcmp = 128;
+				int hv = 0;
+				if (ctrl & 0x0010)
+				{
+					uint16_t raw = scrollram ? scrollram[highres ? (scanline / 2) : scanline] : 0x0000;
+					hv = raw & 0x01ff;
+					if (hv & 0x0100)
+						hv -= 0x0200;
+				}
+				const double center_screen = double(screenwidth) / 2.0 + double(hv);
+				const double center_src = double(xscroll) + double(screenwidth) / 2.0;
+				const double ratio = double(hcmp) / 128.0;
+				for (int x = cliprect.min_x; x <= cliprect.max_x; x++)
+				{
+					double sx = center_src + (double(x) - center_screen) / ratio;
+					int ix = int(floor(sx));
+					if (ix < 0)
+						ix = 0;
+					else if (ix >= int(text_width))
+						ix = int(text_width) - 1;
+					plot_text_pixel(x, uint32_t(ix), uint32_t(src_y));
+				}
+			}
+			else
+			{
+				for (int x = cliprect.min_x; x <= cliprect.max_x; x++)
+				{
+					const uint32_t ix = (uint32_t(x) + uint32_t(xscroll)) & (text_width - 1);
+					plot_text_pixel(x, ix, uint32_t(src_y));
+				}
+			}
+			return;
+		}
 	}
 
 	if (ctrl & 0x0001) // Bitmap / Linemap mode! (basically screen width tile mode)

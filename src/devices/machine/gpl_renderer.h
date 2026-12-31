@@ -18,7 +18,7 @@ public:
 	template <typename T> void set_cs_video_space(T &&tag, int no, uint32_t csbase) { m_cs_space.set_tag(std::forward<T>(tag), no); m_csbase = csbase; }
 
 	void draw_sprites(bool read_from_csspace, int extended_sprites_mode, uint32_t palbank, bool highres, const rectangle &cliprect, uint32_t scanline, int priority, uint32_t spritegfxdata_addr, address_space &spc, uint16_t *paletteram, uint16_t *spriteram);
-	void draw_page(bool read_from_csspace, uint32_t palbank, const rectangle &cliprect, uint32_t scanline, int priority, uint16_t tilegfxdata_addr_msb, uint16_t tilegfxdata_addr, uint16_t *scrollregs, uint16_t *tilemapregs, address_space &spc, uint16_t *paletteram, uint16_t *scrollram, uint32_t which);
+	void draw_page(bool read_from_csspace, uint32_t palbank, const rectangle &cliprect, uint32_t scanline, int priority, uint16_t tilegfxdata_addr_msb, uint16_t tilegfxdata_addr, uint16_t *scrollregs, uint16_t *tilemapregs, address_space &spc, uint16_t *paletteram, uint16_t *scrollram, uint32_t which, uint16_t *compram, uint16_t *bank1ram);
 	void new_line(const rectangle &cliprect);
 
 	void apply_saturation_and_fade(bitmap_rgb32 &bitmap, const rectangle &cliprect, int scanline);
@@ -27,6 +27,10 @@ public:
 	void set_video_reg_1d(uint16_t val) { m_video_regs_1d = val; update_vcmp_table(); }
 	void set_video_reg_1e(uint16_t val) { m_video_regs_1e = val; update_vcmp_table(); }
 	void set_video_reg_2a(uint16_t val) { m_video_regs_2a = val; }
+	void set_has_transformation_modes(bool enable = true) { m_has_transformation_modes = enable; }
+	void set_has_3d_sprites(bool enable = true) { m_has_3d_sprites = enable; }
+	void set_video_reg_28(uint16_t val) { m_video_regs_28 = val; }
+	void set_video_reg_29(uint16_t val) { m_video_regs_29 = val; }
 	void set_video_reg_30(uint16_t val)
 	{
 		if (m_video_regs_30 != val)
@@ -88,12 +92,18 @@ private:
 
 	uint16_t m_video_regs_2a;
 
+	uint16_t m_video_regs_28; // Text3/Text4 rotate cosine (0x7028)
+	uint16_t m_video_regs_29; // Text3/Text4 rotate sine (0x7029)
+
 	uint16_t m_video_regs_30;
 	uint16_t m_video_regs_3c;
 
 	uint16_t m_video_regs_42;
 
 	uint16_t m_video_regs_7f; // new on GPL renderer
+
+	bool m_has_transformation_modes; // GPL162xx only, not GPL951
+	bool m_has_3d_sprites; // GPL1625xVA/VB only
 
 	uint32_t m_ycmp_table[480];
 

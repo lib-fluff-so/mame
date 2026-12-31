@@ -50,7 +50,8 @@ public:
 	void set_disallow_resolution_control() { m_disallow_resolution_control = true; }
 
 	void set_has_vga_modes() { m_has_vga_modes = true; } // GPL1624x and above add VGA modes
-	void set_has_3d_sprite_modes() { m_has_3d_sprites = true; } // GPL1625x and above add VGA modes
+	void set_has_transformation_modes() { m_has_transformation_modes = true; m_renderer.lookup()->set_has_transformation_modes(); } // GPL162xx sprite/text scale, rotate, zoom, mosaic
+	void set_has_3d_sprite_modes() { m_has_3d_sprites = true; set_has_transformation_modes(); m_renderer.lookup()->set_has_3d_sprites(); } // GPL1625xVA/VB adds virtual 3D sprite quads
 
 	void set_has_gpl162xx_b_features() { m_has_gpl162xx_b_features = true; } // B models have different sprite/tilemap palette handling etc.
 	void set_has_gpl162xx_b_extended_sprites() { m_has_gpl162xx_b_extended_sprites = true; } // higher numbered B models have extended sprites
@@ -101,6 +102,17 @@ public:
 	u16 video_dma_size_busy_r();
 	void video_dma_size_trigger_w(address_space &space, u16 data);
 	void ppu_ram_bank_w(u16 data);
+	u16 ppu_ram_bank_r();
+
+	// banked PPU RAM (0x7100..0x72ff): bank 0 = rowscroll + rowzoom (HCM),
+	// bank 1 = Text3 cosine/sine table
+	u16 rowram_r(offs_t offset);
+	void rowram_w(offs_t offset, u16 data);
+
+	u16 video_7028_r();
+	void video_7028_w(u16 data);
+	u16 video_7029_r();
+	void video_7029_w(u16 data);
 
 	u16 video_703a_palettebank_r();
 	void video_703a_palettebank_w(u16 data);
@@ -166,8 +178,13 @@ private:
 
 	void decodegfx(const char *tag);
 
-	required_shared_ptr<u16> m_rowscroll;
-	required_shared_ptr<u16> m_rowzoom;
+	// PPU RAM 0x7100..0x72ff: bank 0 = rowscroll + rowzoom (horizontal compression),
+	// bank 1 = Text3 cosine/sine table; plus the Text4 cosine/sine registers
+	u16 m_rowscroll[0x100];
+	u16 m_rowzoom[0x100];
+	u16 m_rowbank1[0x200];
+	u16 m_text4_cos;
+	u16 m_text4_sin;
 
 	required_device<gpl_renderer_device> m_renderer;
 	required_device<palette_device> m_palette;
@@ -251,6 +268,7 @@ private:
 	// TODO: these could be handled by sub-classing the device, but until this gets refactored at least set these
 	//       to represent the differences
 	bool m_has_vga_modes;  // 4x / 5x parts only (V in the part number)
+	bool m_has_transformation_modes;
 	bool m_has_3d_sprites; // 5x parts only
 	bool m_has_gpl162xx_b_features;
 	bool m_has_gpl162xx_b_extended_sprites; // could probably just check if it's a B model and has VGA support

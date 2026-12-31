@@ -30,8 +30,6 @@ gcm394_base_video_device::gcm394_base_video_device(const machine_config &mconfig
 	device_video_interface(mconfig, *this),
 	m_cpu(*this, finder_base::DUMMY_TAG),
 	m_screen(*this, finder_base::DUMMY_TAG),
-	m_rowscroll(*this, "^rowscroll"), // FIXME: assumption about surrounding system
-	m_rowzoom(*this, "^rowzoom"), // FIXME: assumption about surrounding system
 	m_renderer(*this, "renderer"),
 	m_palette(*this, "palette"),
 	m_gfxdecode(*this, "gfxdecode"),
@@ -39,9 +37,11 @@ gcm394_base_video_device::gcm394_base_video_device(const machine_config &mconfig
 	m_video_irq_cb(*this),
 	m_cpuspace(*this, finder_base::DUMMY_TAG, -1),
 	m_cs_space(*this, finder_base::DUMMY_TAG, -1),
+	m_csbase(0),
 	m_use_legacy_mode(false),
 	m_disallow_resolution_control(false),
 	m_has_vga_modes(false),
+	m_has_transformation_modes(false),
 	m_has_3d_sprites(false),
 	m_has_gpl162xx_b_features(false),
 	m_has_gpl162xx_b_extended_sprites(false)
@@ -218,6 +218,11 @@ void gcm394_base_video_device::device_start()
 	save_item(NAME(m_page0_addr_msb));
 	save_item(NAME(m_page1_addr_lsb));
 	save_item(NAME(m_page1_addr_msb));
+	save_item(NAME(m_rowscroll));
+	save_item(NAME(m_rowzoom));
+	save_item(NAME(m_rowbank1));
+	save_item(NAME(m_text4_cos));
+	save_item(NAME(m_text4_sin));
 	save_item(NAME(m_707e_spritebank));
 	save_item(NAME(m_videodma_size));
 	save_item(NAME(m_videodma_dest));
@@ -308,6 +313,20 @@ void gcm394_base_video_device::device_reset()
 	m_7086 = 0x0000;
 	m_7087 = 0x0000;
 	m_7088 = 0x0000;
+
+	for (int i = 0; i < 0x100; i++)
+	{
+		m_rowscroll[i] = 0x0000;
+		m_rowzoom[i] = 0x0000;
+	}
+
+	for (int i = 0; i < 0x200; i++)
+		m_rowbank1[i] = 0x0000;
+
+	m_text4_cos = 0x0400;
+	m_text4_sin = 0x0000;
+	m_renderer->set_video_reg_28(m_text4_cos);
+	m_renderer->set_video_reg_29(m_text4_sin);
 
 	m_707e_spritebank = 0x0000;
 	m_videodma_size = 0x0000;
@@ -414,10 +433,10 @@ u32 gcm394_base_video_device::screen_update(screen_device &screen, bitmap_rgb32 
 
 		for (int i = 0; i < 4; i++)
 		{
-			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page0_addr_msb, m_page0_addr_lsb, m_tmap0_scroll, m_tmap0_regs, mem, m_paletteram, m_rowscroll, 0);
-			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page1_addr_msb, m_page1_addr_lsb, m_tmap1_scroll, m_tmap1_regs, mem, m_paletteram, m_rowscroll, 1);
-			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page2_addr_msb, m_page2_addr_lsb, m_tmap2_scroll, m_tmap2_regs, mem, m_paletteram, m_rowscroll, 2);
-			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page3_addr_msb, m_page3_addr_lsb, m_tmap3_scroll, m_tmap3_regs, mem, m_paletteram, m_rowscroll, 3);
+			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page0_addr_msb, m_page0_addr_lsb, m_tmap0_scroll, m_tmap0_regs, mem, m_paletteram, m_rowscroll, 0, m_rowzoom, m_rowbank1);
+			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page1_addr_msb, m_page1_addr_lsb, m_tmap1_scroll, m_tmap1_regs, mem, m_paletteram, m_rowscroll, 1, m_rowzoom, m_rowbank1);
+			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page2_addr_msb, m_page2_addr_lsb, m_tmap2_scroll, m_tmap2_regs, mem, m_paletteram, m_rowscroll, 2, m_rowzoom, m_rowbank1);
+			m_renderer->draw_page(readfromcsspace, m_703a_palettebank, cliprect, scanline, i, m_page3_addr_msb, m_page3_addr_lsb, m_tmap3_scroll, m_tmap3_regs, mem, m_paletteram, m_rowscroll, 3, m_rowzoom, m_rowbank1);
 
 			m_renderer->draw_sprites(readfromcsspace, m_use_legacy_mode ? 2 : 1, m_703a_palettebank, highres, cliprect, scanline, i, sprites_addr, mem, m_paletteram, m_spriteram);
 		}
@@ -832,6 +851,82 @@ void gcm394_base_video_device::ppu_ram_bank_w(u16 data)
 {
 	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::ppu_ram_bank_w %04x\n", machine().describe_context(), data);
 	m_707e_spritebank = data;
+}
+
+u16 gcm394_base_video_device::ppu_ram_bank_r()
+{
+	return m_707e_spritebank;
+}
+
+// Text3/Text4 rotate cosine/sine registers (0x7028/0x7029)
+u16 gcm394_base_video_device::video_7028_r()
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::video_7028_r\n", machine().describe_context());
+	return m_text4_cos;
+}
+
+u16 gcm394_base_video_device::video_7029_r()
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::video_7029_r\n", machine().describe_context());
+	return m_text4_sin;
+}
+
+void gcm394_base_video_device::video_7028_w(u16 data)
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::video_7028_w %04x\n", machine().describe_context(), data);
+	m_text4_cos = data;
+	m_renderer->set_video_reg_28(data);
+}
+
+void gcm394_base_video_device::video_7029_w(u16 data)
+{
+	LOGMASKED(LOG_GCM394_VIDEO, "%s:gcm394_base_video_device::video_7029_w %04x\n", machine().describe_context(), data);
+	m_text4_sin = data;
+	m_renderer->set_video_reg_29(data);
+}
+
+// 0x7100..0x72ff is banked: bank 0 holds the rowscroll table (0x7100) and the
+// horizontal compression values (0x7200), bank 1 (0x707e = 1) holds the Text3
+// cosine/sine table that overlaps the same addresses
+u16 gcm394_base_video_device::rowram_r(offs_t offset)
+{
+	offset &= 0x1ff;
+	if (m_707e_spritebank == 0x0000 || !m_has_3d_sprites)
+	{
+		if (offset < 0x100)
+			return m_rowscroll[offset];
+		else
+			return m_rowzoom[offset - 0x100];
+	}
+	else if (m_707e_spritebank == 0x0001)
+	{
+		return m_rowbank1[offset];
+	}
+	else
+	{
+		LOGMASKED(LOG_GCM394_VIDEO, "%s: rowram_r %04x unknown bank %04x\n", machine().describe_context(), offset, m_707e_spritebank);
+		return 0x0000;
+	}
+}
+
+void gcm394_base_video_device::rowram_w(offs_t offset, u16 data)
+{
+	offset &= 0x1ff;
+	if (m_707e_spritebank == 0x0000 || !m_has_3d_sprites)
+	{
+		if (offset < 0x100)
+			m_rowscroll[offset] = data;
+		else
+			m_rowzoom[offset - 0x100] = data;
+	}
+	else if (m_707e_spritebank == 0x0001)
+	{
+		m_rowbank1[offset] = data;
+	}
+	else
+	{
+		LOGMASKED(LOG_GCM394_VIDEO, "%s: rowram_w %04x %04x unknown bank %04x\n", machine().describe_context(), offset, data, m_707e_spritebank);
+	}
 }
 
 // P_FB_PPU_GO

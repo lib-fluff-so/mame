@@ -2083,6 +2083,8 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	map(0x007023, 0x007023).rw(m_spg_video, FUNC(gcm394_base_video_device::tmap2_tilebase_lsb_r), FUNC(gcm394_base_video_device::tmap2_tilebase_lsb_w));           // written with other tmap2 regs (roz layer or line layer?)
 	map(0x007024, 0x007024).rw(m_spg_video, FUNC(gcm394_base_video_device::tmap3_tilebase_lsb_r), FUNC(gcm394_base_video_device::tmap3_tilebase_lsb_w));           // written with other tmap3 regs (roz layer or line layer?)
 
+	map(0x007028, 0x007028).rw(m_spg_video, FUNC(gcm394_base_video_device::video_7028_r), FUNC(gcm394_base_video_device::video_7028_w)); // Text4 rotate cosine
+	map(0x007029, 0x007029).rw(m_spg_video, FUNC(gcm394_base_video_device::video_7029_r), FUNC(gcm394_base_video_device::video_7029_w)); // Text4 rotate sine
 	map(0x00702a, 0x00702a).w(m_spg_video, FUNC(gcm394_base_video_device::blending_w)); // blend level control
 
 	// tilebase MSBs
@@ -2116,7 +2118,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// these don't exist on older SPG
 	map(0x00707c, 0x00707c).r(m_spg_video, FUNC(gcm394_base_video_device::video_707c_r)); // wrlshunt polls this waiting for 0x8000, is this some kind of manual port-based data upload?
 
-	map(0x00707e, 0x00707e).w(m_spg_video, FUNC(gcm394_base_video_device::ppu_ram_bank_w));                                                         // written around same time as DMA, seems to select alt sprite bank
+	map(0x00707e, 0x00707e).rw(m_spg_video, FUNC(gcm394_base_video_device::ppu_ram_bank_r), FUNC(gcm394_base_video_device::ppu_ram_bank_w));                                                         // PPU RAM bank select (sprite bank / Text3 cos-sin table bank)
 	map(0x00707f, 0x00707f).rw(m_spg_video, FUNC(gcm394_base_video_device::ppu_enable_r), FUNC(gcm394_base_video_device::ppu_enable_w));
 
 	// another set of registers for something?
@@ -2136,8 +2138,8 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// 73xx-77xx = video ram
 	// ######################################################################################################################################################################################
 
-	map(0x007100, 0x0071ff).ram().share("rowscroll"); // based on jak_s500
-	map(0x007200, 0x0072ff).ram().share("rowzoom"); // ^^
+	// 0x7100..0x72ff is banked through 0x707e: bank 0 = rowscroll (0x7100) + horizontal compression values (0x7200), bank 1 = Text3 cos/sin table
+	map(0x007100, 0x0072ff).rw(m_spg_video, FUNC(gcm394_base_video_device::rowram_r), FUNC(gcm394_base_video_device::rowram_w));
 
 	map(0x007300, 0x0073ff).rw(m_spg_video, FUNC(gcm394_base_video_device::palette_r), FUNC(gcm394_base_video_device::palette_w));
 
@@ -2774,6 +2776,7 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	m_spg_video->write_video_irq_callback().set(FUNC(generalplus_gpl162xx_base_device::videoirq_w));
 	m_spg_video->space_read_callback().set(FUNC(generalplus_gpl162xx_base_device::read_space));
 	m_spg_video->set_video_space(DEVICE_SELF, AS_PROGRAM);
+	m_spg_video->set_has_transformation_modes();
 
 	TIMER(config, m_timer[0]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<0>));
 	TIMER(config, m_timer[1]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<1>));
