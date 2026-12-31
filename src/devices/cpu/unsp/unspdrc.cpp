@@ -428,10 +428,10 @@ void unsp_device::static_generate_trigger_fiq()
 	UML_TEST(block, mem(&m_core->m_enable_fiq), 1);
 	UML_RETc(block, uml::COND_Z);
 
-	UML_TEST(block, mem(&m_core->m_fiq), 1);
+	UML_TEST(block, mem(&m_core->m_in_fiq), 1);
 	UML_RETc(block, uml::COND_NZ);
 
-	UML_MOV(block, mem(&m_core->m_fiq), 1);
+	UML_MOV(block, mem(&m_core->m_in_fiq), 1);
 
 	UML_MOV(block, I0, mem(&m_core->m_r[REG_SP]));
 
@@ -467,7 +467,7 @@ void unsp_device::static_generate_trigger_irq()
 	UML_HANDLE(block, *m_trigger_irq);
 
 	// If INE is 0 and IRQ is 1, abort
-	UML_XOR(block, I1, mem(&m_core->m_irq), 1);
+	UML_XOR(block, I1, mem(&m_core->m_irq_depth), 1);
 	UML_AND(block, I1, I1, mem(&m_core->m_ine));
 	UML_RETc(block, uml::COND_NZ);
 
@@ -484,7 +484,7 @@ void unsp_device::static_generate_trigger_irq()
 
 	UML_LABEL(block, skip_ine);
 
-	UML_MOV(block, mem(&m_core->m_irq), 1);
+	UML_MOV(block, mem(&m_core->m_irq_depth), 1);
 
 	UML_TEST(block, mem(&m_core->m_enable_irq), 1);
 	UML_RETc(block, uml::COND_Z);
@@ -864,12 +864,12 @@ bool unsp_device::generate_opcode(drcuml_block &block, compiler_state &compiler,
 
 			UML_AND(block, mem(&m_core->m_r[REG_SP]), I0, 0x0000ffff);
 
-			UML_TEST(block, mem(&m_core->m_fiq), 1);
-			UML_MOVc(block, uml::COND_NZ, mem(&m_core->m_fiq), 0);
+			UML_TEST(block, mem(&m_core->m_in_fiq), 1);
+			UML_MOVc(block, uml::COND_NZ, mem(&m_core->m_in_fiq), 0);
 			UML_JMPc(block, uml::COND_NZ, reti_done);
 
-			UML_TEST(block, mem(&m_core->m_irq), 1);
-			UML_MOVc(block, uml::COND_NZ, mem(&m_core->m_irq), 0);
+			UML_TEST(block, mem(&m_core->m_irq_depth), 1);
+			UML_MOVc(block, uml::COND_NZ, mem(&m_core->m_irq_depth), 0);
 
 			UML_LABEL(block, reti_done);
 			generate_branch(block, compiler, desc);

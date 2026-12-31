@@ -100,6 +100,11 @@ public:
 	void set_fr(uint16_t fr);
 	uint16_t get_fr();
 
+	// Current 22-bit PC (the NAND controller uses it to keep the custom MAME
+	// bootloader's legacy combined-address accesses separate from the firmware's
+	// GPL162004A serial-address protocol).
+	uint32_t current_pc() const { return ((m_core->m_r[REG_SR] & 0x3f) << 16) | (m_core->m_r[REG_PC] & 0xffff); }
+
 	inline void ccfunc_unimplemented();
 	void invalidate_cache();
 
@@ -147,8 +152,6 @@ protected:
 		uint32_t m_enable_irq;
 		uint32_t m_enable_fiq;
 		uint32_t m_fir_move;
-		uint32_t m_fiq;
-		uint32_t m_irq;
 		uint32_t m_sirq;
 		uint32_t m_sb;
 		uint32_t m_aq;
@@ -258,7 +261,7 @@ protected:
 	uint16_t pop(uint32_t *reg);
 
 	void update_nz(uint32_t value);
-	void update_nzsc(uint32_t value, uint16_t r0, uint16_t r1, int cin = 0);
+	void update_nzsc(uint32_t value, uint16_t r0, uint16_t r1);
 	bool do_basic_alu_ops(const uint16_t& op0, uint32_t& lres, uint16_t& r0, uint16_t& r1, uint32_t& r2, bool update_flags);
 
 private:
@@ -295,11 +298,8 @@ private:
 	uint32_t m_log_ops;
 #endif
 
-	inline void trigger_fiq();
-	inline void trigger_irq(int line);
 	void check_irqs();
 	void enter_interrupt(uint16_t vec, int irq);
-	void reti();
 	unsigned sb_mode() const { return m_core->m_in_fiq ? 2 : (m_core->m_irq_depth > 0 ? 1 : 0); }
 	void sb_save() { m_core->m_sb_bank[sb_mode()] = m_core->m_sb; }
 	void sb_load() { m_core->m_sb = m_core->m_sb_bank[sb_mode()]; }

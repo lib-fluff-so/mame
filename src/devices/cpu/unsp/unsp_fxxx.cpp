@@ -388,12 +388,16 @@ void unsp_12_device::execute_fxxx_101_group(uint16_t op)
 	case 0xf174: case 0xf374: case 0xf574: case 0xf774: case 0xf974: case 0xfb74: case 0xfd74: case 0xff74:
 	case 0xf17c: case 0xf37c: case 0xf57c: case 0xf77c: case 0xf97c: case 0xfb7c: case 0xfd7c: case 0xff7c:
 	{
-		const uint16_t r4 = m_core->m_r[REG_R4];
-		const unsigned sign = r4 >> 15;
-		unsigned n = 0;
-		for (int bit = 14; bit >= 0 && (((r4 >> bit) & 1) == sign); bit--)
-			n++;
-		m_core->m_r[REG_R2] = uint16_t(n);
+		uint16_t r4 = m_core->m_r[REG_R4];
+
+		if (r4 & 0x8000)
+		{
+			m_core->m_r[REG_R2] = std::countl_one(uint32_t(0xffff0000 | r4)) - 17;
+		}
+		else
+		{
+			m_core->m_r[REG_R2] = std::countl_zero(uint32_t(r4)) - 17; // -17 because countl_zero works with 32-bit values
+		}
 
 		return;
 	}
@@ -450,12 +454,9 @@ void unsp_device::execute_fxxx_101_group(uint16_t op)
 	case 0xf168: case 0xf368: case 0xf568: case 0xf768: case 0xf968: case 0xfb68: case 0xfd68: case 0xff68:
 	case 0xf170: case 0xf370: case 0xf570: case 0xf770: case 0xf970: case 0xfb70: case 0xfd70: case 0xff70:
 	case 0xf178: case 0xf378: case 0xf578: case 0xf778: case 0xf978: case 0xfb78: case 0xfd78: case 0xff78:
-	{
-		standard_irq_callback(UNSP_BRK_LINE, m_core->m_r[REG_PC]);
 		enter_interrupt(m_vectorbase + 0x05, -1);
 		m_core->m_in_brk = 1;
 		return;
-	}
 
 	case 0xf165: case 0xf365: case 0xf565: case 0xf765: case 0xf965: case 0xfb65: case 0xfd65: case 0xff65:
 	case 0xf16d: case 0xf36d: case 0xf56d: case 0xf76d: case 0xf96d: case 0xfb6d: case 0xfd6d: case 0xff6d:

@@ -39,7 +39,30 @@ void unsp_device::execute_remaining(const uint16_t op)
 		if (op == 0x9a98) // reti
 		{
 			m_core->m_icount -= 8;
-			reti();
+			// Highest-priority active routine is the one returning [ISA "RETI operation"].
+			const bool irq_ctx = !m_core->m_in_brk && !m_core->m_in_fiq && m_core->m_irq_depth > 0;
+			sb_save();
+			if (irq_ctx && m_core->m_ine)
+			{
+				set_fr(pop(&m_core->m_r[REG_SP]));
+			}
+
+			m_core->m_r[REG_SR] = pop(&m_core->m_r[REG_SP]);
+			m_core->m_r[REG_PC] = pop(&m_core->m_r[REG_SP]);
+
+			if (m_core->m_in_brk)
+			{
+				m_core->m_in_brk = 0;
+			}
+			else if (m_core->m_in_fiq)
+			{
+				m_core->m_in_fiq = 0;
+			}
+			else if (m_core->m_irq_depth > 0)
+			{
+				--m_core->m_irq_depth;
+			}
+			sb_load();
 			return;
 		}
 		else // pop
@@ -269,7 +292,7 @@ bool unsp_device::do_basic_alu_ops(const uint16_t &op0, uint32_t &lres, uint16_t
 	{
 		lres = r0 + r1;
 		if (update_flags)
-			update_nzsc(lres, r0, r1, 0);
+			update_nzsc(lres, r0, r1);
 		break;
 	}
 	case 0x01: // Add w/ carry
@@ -277,26 +300,26 @@ bool unsp_device::do_basic_alu_ops(const uint16_t &op0, uint32_t &lres, uint16_t
 		uint32_t c = (m_core->m_r[REG_SR] & UNSP_C) ? 1 : 0;
 		lres = r0 + r1 + c;
 		if (update_flags)
-			update_nzsc(lres, r0, r1, int(c));
+			update_nzsc(lres, r0, r1);
 		break;
 	}
 	case 0x02: // Subtract
 		lres = r0 + (uint16_t)(~r1) + uint32_t(1);
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1, 1);
+			update_nzsc(lres, r0, ~r1);
 		break;
 	case 0x03: // Subtract w/ carry
 	{
 		uint32_t c = (m_core->m_r[REG_SR] & UNSP_C) ? 1 : 0;
 		lres = r0 + (uint16_t)(~r1) + c;
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1, int(c));
+			update_nzsc(lres, r0, ~r1);
 		break;
 	}
 	case 0x04: // Compare
 		lres = r0 + (uint16_t)(~r1) + uint32_t(1);
 		if (update_flags)
-			update_nzsc(lres, r0, ~r1, 1);
+			update_nzsc(lres, r0, ~r1);
 		return false;
 	case 0x06: // Negate
 		lres = -r1;
