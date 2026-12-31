@@ -14,6 +14,7 @@
 **********************************************************************/
 
 #include "emu.h"
+#include "sound.h"
 #include "generalplus_gpl162xx_soc.h"
 
 
@@ -56,6 +57,7 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_cs_callback(*this, DEVICE_SELF, FUNC(generalplus_gpl162xx_base_device::default_cs_callback)),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f" }),
 	m_scheduler(*this, "scheduler"),
+	m_dac_timer(*this, "dac_timer"),
 	m_gpl_dma(*this, "gpl_dma"),
 	m_gpl_timebase(*this, "gpl_timebase"),
 	m_disable_timebase_interrupts(false),
@@ -559,7 +561,7 @@ void generalplus_gpl162xx_base_device::ioe_attrib_w(u16 data)
 u16 generalplus_gpl162xx_base_device::int_status1_r()
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::int_status1_r\n", machine().describe_context());
-	return 0x0000;// machine().rand();
+	return dac_status1_bits();
 }
 
 void generalplus_gpl162xx_base_device::int_status1_w(u16 data)
@@ -727,6 +729,12 @@ void generalplus_gpl162xx_base_device::update_interrupts(int state)
 	{
 		set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
 	}
+	// Audio DAC channels A/B: P_INT_Priority1 bits 4/5 route to FIQ instead of IRQ0.
+	const u16 audio = dac_irq_bits();
+	const bool audio_irq0 = (audio & ~m_int_priority_1) != 0;
+	const bool audio_fiq = (audio & m_int_priority_1) != 0;
+	set_state_unsynced(UNSP_IRQ0_LINE, audio_irq0 ? ASSERT_LINE : CLEAR_LINE);
+	set_state_unsynced(UNSP_FIQ_LINE, audio_fiq ? ASSERT_LINE : CLEAR_LINE);
 }
 
 
@@ -865,18 +873,257 @@ void generalplus_gpl162xx_base_device::timer_cc_reg_w(u16 data)
 
 
 
-// CHA (for sound output)
+// CHA/CHB (audio DAC channels at 0x78F0-0x78FF)
 
-u16 generalplus_gpl162xx_base_device::cha_ctrl_r()
+double generalplus_gpl162xx_base_device::dac_service_hz() const
 {
-	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::cha_ctrl_r\n", machine().describe_context());
-	return 0xffff;
+	static const double src_hz[16] = {44100, 48000, 32000, 22050, 24000, 16000, 11250, 12000, 8000, 0, 0, 0, 0, 0, 0, 0};
+	if (m_dac_a.ctrl & 0x0400)
+	{
+		const double hz = src_hz[m_dac_a.ctrl & 0xf];
+		if (hz > 0)
+			return hz;
+	}
+	return 16000.0;
 }
 
-void generalplus_gpl162xx_base_device::cha_ctrl_w(u16 data)
+u16 generalplus_gpl162xx_base_device::dac_irq_bits() const
 {
-	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::cha_ctrl_w %04x\n", machine().describe_context(), data);
-	m_cha_ctrl = data;
+	const bool shared = (m_dac_b.ctrl & 0x1800) == 0x1800;
+	u16 s = 0;
+	if ((m_dac_a.ctrl & 0xc000) == 0xc000)
+		s |= 1u << 4;
+	if (!shared && (m_dac_b.ctrl & 0xc000) == 0xc000)
+		s |= 1u << 5;
+	return s;
+}
+
+u16 generalplus_gpl162xx_base_device::dac_status1_bits() const
+{
+	return dac_irq_bits();
+}
+
+void generalplus_gpl162xx_base_device::dac_update_flags()
+{
+	const bool shared = (m_dac_b.ctrl & 0x1800) == 0x1800;
+	if ((m_dac_a.ctrl & 0x2000) && m_dac_a.count < m_dac_a.feilv)
+		m_dac_a.ctrl |= 0x8000;
+	if (!shared && (m_dac_b.ctrl & 0x2000) && m_dac_b.count < m_dac_b.feilv)
+		m_dac_b.ctrl |= 0x8000;
+}
+
+u16 generalplus_gpl162xx_base_device::dac_r(offs_t offset)
+{
+	const u16 a = 0x78f0 + offset;
+	auto fifo_reg = [](const dac_chan &c) {
+		return u16((c.count == 16 ? 0x8000 : 0) | (c.underrun ? 0x4000 : 0) | (c.feilv << 4) | (c.count & 0xf));
+	};
+	switch (a)
+	{
+	case 0x78f0: return m_dac_a.ctrl;
+	case 0x78f1: return m_dac_a.last;
+	case 0x78f2: return fifo_reg(m_dac_a);
+	case 0x78f8: return m_dac_b.ctrl;
+	case 0x78f9: return m_dac_b.last;
+	case 0x78fa: return fifo_reg(m_dac_b);
+	case 0x78fb: return dac_pga_r();
+	case 0x78fd: return m_dac_ctrl;
+	case 0x78fe: return m_dac_hpamp;
+	case 0x78ff: return m_dac_iis;
+	default: return 0;
+	}
+}
+
+void generalplus_gpl162xx_base_device::dac_w(offs_t offset, u16 data)
+{
+	const u16 a = 0x78f0 + offset;
+	auto ctrl = [](dac_chan &c, u16 v, u16 mask) {
+		u16 n = u16((c.ctrl & 0x8000) | (v & mask));
+		if (v & 0x8000)
+			n &= 0x7fff;
+		c.ctrl = n;
+	};
+	auto fifo = [this](dac_chan &c, u16 v) {
+		if (v & 0x0100)
+		{
+			c.head = c.count = 0;
+			c.underrun = false;
+			if (&c == &m_dac_a)
+				m_dac_next_to_b = false;
+		}
+		c.feilv = u16((v >> 4) & 0xf);
+	};
+	auto push = [](dac_chan &c, u16 v) {
+		if (c.count < 16)
+		{
+			c.fifo[(c.head + c.count++) & 15] = v;
+			c.underrun = false;
+		}
+	};
+	switch (a)
+	{
+	case 0x78f0:
+	{
+		const bool was_en = (m_dac_a.ctrl & 0x2000) != 0;
+		const double old_hz = dac_service_hz();
+		ctrl(m_dac_a, data, 0x6c0f);
+		const bool now_en = (m_dac_a.ctrl & 0x2000) != 0;
+		const double new_hz = dac_service_hz();
+		if (was_en != now_en || (now_en && old_hz != new_hz))
+			dac_reschedule();
+		break;
+	}
+	case 0x78f1:
+	{
+		const bool shared_stereo = ((m_dac_b.ctrl & 0x1800) == 0x1800) && !(m_dac_b.ctrl & 0x0400);
+		if (shared_stereo && m_dac_next_to_b)
+			push(m_dac_b, data);
+		else
+			push(m_dac_a, data);
+		if (shared_stereo)
+			m_dac_next_to_b = !m_dac_next_to_b;
+		m_dac_a.last = data;
+		break;
+	}
+	case 0x78f2: fifo(m_dac_a, data); break;
+	case 0x78f8:
+		ctrl(m_dac_b, data, 0x7c00);
+		break;
+	case 0x78f9:
+		push(m_dac_b, data);
+		m_dac_b.last = data;
+		break;
+	case 0x78fa: fifo(m_dac_b, data); break;
+	case 0x78fd: m_dac_ctrl = data; break;
+	case 0x78fe: m_dac_hpamp = data; break;
+	case 0x78ff: m_dac_iis = data; break;
+	default: break;
+	}
+	update_interrupts(1);
+}
+
+void generalplus_gpl162xx_base_device::dac_push_sample(int16_t l, int16_t r)
+{
+	const int16_t s[2] = {l, r};
+	for (int ch = 0; ch < 2; ch++)
+	{
+		if (m_dac_ring_count[ch] >= std::size(m_dac_ring[ch]))
+		{
+			m_dac_ring_rd[ch] = (m_dac_ring_rd[ch] + 1) % std::size(m_dac_ring[ch]);
+			--m_dac_ring_count[ch];
+		}
+		m_dac_ring[ch][m_dac_ring_w[ch]] = s[ch];
+		m_dac_ring_w[ch] = (m_dac_ring_w[ch] + 1) % std::size(m_dac_ring[ch]);
+		++m_dac_ring_count[ch];
+	}
+}
+
+void generalplus_gpl162xx_base_device::dac_tick()
+{
+	int16_t l = 0, r = 0;
+	u16 w;
+	if (m_dac_a.ctrl & 0x2000)
+	{
+		l = m_dac_last_l;
+		r = m_dac_last_r;
+		if (m_dac_a.count)
+		{
+			w = m_dac_a.fifo[m_dac_a.head];
+			m_dac_a.head = (m_dac_a.head + 1) & 15;
+			--m_dac_a.count;
+			l = (m_dac_a.ctrl & 0x0800) ? int16_t(w) : int16_t(w ^ 0x8000);
+			m_dac_a.underrun = false;
+			r = l;
+		}
+		else
+		{
+			m_dac_a.underrun = true;
+		}
+		const bool shared = (m_dac_b.ctrl & 0x1800) == 0x1800;
+		const bool shared_stereo = shared && !(m_dac_b.ctrl & 0x0400);
+		if (shared_stereo)
+		{
+			if (m_dac_b.count)
+			{
+				w = m_dac_b.fifo[m_dac_b.head];
+				m_dac_b.head = (m_dac_b.head + 1) & 15;
+				--m_dac_b.count;
+				r = (m_dac_a.ctrl & 0x0800) ? int16_t(w) : int16_t(w ^ 0x8000);
+			}
+		}
+		else if (!shared && (m_dac_b.ctrl & 0x2000) && m_dac_b.count)
+		{
+			w = m_dac_b.fifo[m_dac_b.head];
+			m_dac_b.head = (m_dac_b.head + 1) & 15;
+			--m_dac_b.count;
+			r = (m_dac_a.ctrl & 0x0800) ? int16_t(w) : int16_t(w ^ 0x8000);
+		}
+		m_dac_last_l = l;
+		m_dac_last_r = r;
+	}
+	dac_push_sample(l, r);
+	dac_update_flags();
+	update_interrupts(1);
+}
+
+void generalplus_gpl162xx_base_device::dac_reschedule()
+{
+	if (m_dac_stream)
+	{
+		const u32 dac_rate = u32(dac_service_hz() + 0.5);
+		if (m_dac_stream->sample_rate() != dac_rate)
+			m_dac_stream->set_sample_rate(dac_rate);
+	}
+	if (m_dac_a.ctrl & 0x2000)
+		m_dac_timer->adjust(attotime::from_double(1.0 / dac_service_hz()));
+	else
+		m_dac_timer->adjust(attotime::never);
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::dac_tick_cb)
+{
+	if (!(m_dac_a.ctrl & 0x2000))
+		return;
+	dac_tick();
+	dac_reschedule();
+}
+
+void generalplus_gpl162xx_base_device::sound_stream_update(sound_stream &stream)
+{
+	if (m_dac_stream != &stream)
+	{
+		device_mixer_interface::sound_stream_update(stream);
+		return;
+	}
+
+	if (!(m_dac_a.ctrl & 0x2000))
+	{
+		stream.fill(0, 0.0f);
+		stream.fill(1, 0.0f);
+		return;
+	}
+
+	const double ratio = dac_service_hz() / double(stream.sample_rate());
+	const s32 samples = stream.samples();
+	auto advance = [&](int ch) -> int16_t {
+		m_dac_audio_phase[ch] += ratio;
+		while (m_dac_audio_phase[ch] >= 1.0)
+		{
+			m_dac_audio_phase[ch] -= 1.0;
+			if (m_dac_ring_count[ch])
+			{
+				m_dac_cur[ch] = m_dac_ring[ch][m_dac_ring_rd[ch]];
+				m_dac_ring_rd[ch] = (m_dac_ring_rd[ch] + 1) % std::size(m_dac_ring[ch]);
+				--m_dac_ring_count[ch];
+			}
+		}
+		return m_dac_cur[ch];
+	};
+	for (s32 i = 0; i < samples; i++)
+	{
+		stream.put(0, i, advance(0) / 32768.0f);
+		stream.put(1, i, advance(1) / 32768.0f);
+	}
 }
 
 
@@ -2309,9 +2556,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// 78fx - DAC FIFO etc.
 	// ######################################################################################################################################################################################
 
-	map(0x0078f0, 0x0078f0).rw(FUNC(generalplus_gpl162xx_base_device::cha_ctrl_r), FUNC(generalplus_gpl162xx_base_device::cha_ctrl_w));
-
-	map(0x0078fb, 0x0078fb).r(FUNC(generalplus_gpl162xx_base_device::dac_pga_r));
+	map(0x0078f0, 0x0078ff).rw(FUNC(generalplus_gpl162xx_base_device::dac_r), FUNC(generalplus_gpl162xx_base_device::dac_w));
 
 	// ######################################################################################################################################################################################
 	// 790x - UART
@@ -2548,6 +2793,9 @@ void generalplus_gpl162xx_base_device::device_start()
 {
 	unsp_20_device::device_start();
 
+	const u32 dac_rate = u32(dac_service_hz() + 0.5);
+	m_dac_stream = stream_alloc(0, 2, dac_rate);
+
 	m_cs_callback.resolve();
 
 	save_item(NAME(m_sys_ctrl));
@@ -2587,6 +2835,26 @@ void generalplus_gpl162xx_base_device::device_start()
 	save_item(NAME(m_timer_preload));
 	save_item(NAME(m_timer_ccp_ctrl));
 	save_item(NAME(m_timer_cc_reg));
+	save_item(NAME(m_dac_a.ctrl));
+	save_item(NAME(m_dac_a.feilv));
+	save_item(NAME(m_dac_a.fifo));
+	save_item(NAME(m_dac_a.head));
+	save_item(NAME(m_dac_a.count));
+	save_item(NAME(m_dac_a.underrun));
+	save_item(NAME(m_dac_a.last));
+	save_item(NAME(m_dac_b.ctrl));
+	save_item(NAME(m_dac_b.feilv));
+	save_item(NAME(m_dac_b.fifo));
+	save_item(NAME(m_dac_b.head));
+	save_item(NAME(m_dac_b.count));
+	save_item(NAME(m_dac_b.underrun));
+	save_item(NAME(m_dac_b.last));
+	save_item(NAME(m_dac_next_to_b));
+	save_item(NAME(m_dac_ctrl));
+	save_item(NAME(m_dac_hpamp));
+	save_item(NAME(m_dac_iis));
+	save_item(NAME(m_dac_last_l));
+	save_item(NAME(m_dac_last_r));
 }
 
 void generalplus_gpl162xx_base_device::device_reset()
@@ -2636,6 +2904,28 @@ void generalplus_gpl162xx_base_device::device_reset()
 	m_misc_int_ctrl = 0x0000;
 
 	m_cha_ctrl = 0x0000;
+
+	m_dac_a = dac_chan();
+	m_dac_b = dac_chan();
+	m_dac_next_to_b = false;
+	m_dac_ctrl = 0x000c;
+	m_dac_hpamp = 0x0013;
+	m_dac_iis = 0;
+	m_dac_last_l = m_dac_last_r = 0;
+	for (int ch = 0; ch < 2; ch++)
+	{
+		m_dac_cur[ch] = 0;
+		m_dac_ring_w[ch] = m_dac_ring_rd[ch] = m_dac_ring_count[ch] = 0;
+		m_dac_audio_phase[ch] = 0.0;
+	}
+	if (m_dac_timer)
+		m_dac_timer->adjust(attotime::never);
+	if (m_dac_stream)
+	{
+		const u32 dac_rate = u32(dac_service_hz() + 0.5);
+		if (m_dac_stream->sample_rate() != dac_rate)
+			m_dac_stream->set_sample_rate(dac_rate);
+	}
 
 	m_rtc_ctrl = 0x0000;
 	m_rtc_int_status = 0x0000;
@@ -2783,6 +3073,7 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	TIMER(config, m_timer[5]).configure_generic(FUNC(generalplus_gpl162xx_base_device::timer_cb<5>));
 
 	TIMER(config, m_scheduler).configure_generic(FUNC(generalplus_gpl162xx_base_device::scheduler_cb));
+	TIMER(config, m_dac_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::dac_tick_cb));
 }
 
 void generalplus_gpl16240va_device::device_add_mconfig(machine_config &config)
