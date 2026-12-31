@@ -161,7 +161,19 @@ private:
 	u16 pllclkwait_r();
 	void pllclkwait_w(u16 data);
 
+	// Watchdog / reset flags (0x7806, 0x780a, 0x780b)
+	u16 watchdog_flags_r();
+	void watchdog_flags_w(u16 data);
+	u16 watchdog_ctrl_r();
 	void watchdog_ctrl_w(u16 data);
+	u16 watchdog_clear_r();
+	void watchdog_clear_w(u16 data);
+	double watchdog_period() const;
+	void watchdog_sync();
+	void watchdog_schedule();
+	void schedule_watchdog_reset();
+	TIMER_DEVICE_CALLBACK_MEMBER(watchdog_timeout_tick);
+	TIMER_DEVICE_CALLBACK_MEMBER(watchdog_reset_tick);
 
 	u16 cache_ctrl_r();
 	void cache_ctrl_w(u16 data);
@@ -249,6 +261,9 @@ private:
 	template<int Timer> u16 timer_cc_reg_r();
 	template<int Timer> void timer_cc_reg_w(u16 data);
 	template<int Timer> u16 timer_upcount_r();
+	u32 timer_source_hz(int timer) const;
+	void timer_reschedule(int timer);
+	void timer_tick(int timer);
 
 	u16 cha_ctrl_r();
 	void cha_ctrl_w(u16 data);
@@ -360,10 +375,19 @@ private:
 	u16 m_adc_setup;
 	u16 m_madc_ctrl;
 
+	u16 m_wdog_ctrl = 0;
+	u16 m_wdog_flags = 0;
+	double m_wdog_count = 0.0;
+	attotime m_wdog_last_update = attotime::never;
+	int m_wdog_pending = 0;
+	int m_wdog_reset_kind = 0;
+
 	u16 m_timer_ctrl[6];
 	u16 m_timer_preload[6];
 	u16 m_timer_ccp_ctrl[3];
 	u16 m_timer_cc_reg[3];
+	u16 m_timer_reload[6];
+	u32 m_timer_src_hz[6];
 
 	u16 m_nand_addr_low;
 	u16 m_nand_addr_high;
@@ -386,6 +410,8 @@ private:
 
 	required_device_array<timer_device, 6> m_timer;
 	required_device<timer_device> m_scheduler;
+	required_device<timer_device> m_wdog_timer;
+	required_device<timer_device> m_wdog_reset_timer;
 
 	required_device<gpl_dma_device> m_gpl_dma;
 	required_device<gpl_timebase_device> m_gpl_timebase;
