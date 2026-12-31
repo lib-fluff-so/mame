@@ -180,6 +180,12 @@ void generalplus_gpl162xx_base_device::raw_war_w(u16 data) { LOGMASKED(LOG_GPL16
 u16 generalplus_gpl162xx_base_device::sys_ctrl_r() { LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::sys_ctrl_r\n", machine().describe_context()); return m_sys_ctrl; }
 void generalplus_gpl162xx_base_device::sys_ctrl_w(u16 data) { LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::sys_ctrl_w %04x\n", machine().describe_context(), data); m_sys_ctrl = data; }
 
+u16 generalplus_gpl162xx_base_device::clock_ctrl_r()
+{
+	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::clock_ctrl_r\n", machine().describe_context());
+	return m_clock_ctrl;
+}
+
 void generalplus_gpl162xx_base_device::clock_ctrl_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::clock_ctrl_w %04x\n", machine().describe_context(), data);
@@ -366,6 +372,12 @@ void generalplus_gpl162xx_base_device::unkarea_7816_w(u16 data)
 	m_7816 = data;
 }
 
+u16 generalplus_gpl162xx_base_device::pllchange_r()
+{
+	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::pllchange_r\n", machine().describe_context());
+	return m_pllchange;
+}
+
 void generalplus_gpl162xx_base_device::pllchange_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::pllchange_w %04x\n", machine().describe_context(), data);
@@ -381,6 +393,11 @@ u16 generalplus_gpl162xx_base_device::pllclkwait_r()
 void generalplus_gpl162xx_base_device::pllclkwait_w(u16 data)
 {
 	LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::pllclkwait_w %04x\n", machine().describe_context(), data);
+}
+
+u16 generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_r(offs_t offset)
+{
+	return m_782x[offset];
 }
 
 void generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_w(offs_t offset, u16 data)
@@ -404,13 +421,37 @@ void generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_w(of
 
 	logerror("CS%d set to size: %02x (%08x words) md: %01x %s   warat: %01x wait: %01x\n", offset, cs_size, (cs_size+1)*0x10000, cs_md, md[cs_md], cs_warat, cs_wait);
 
-	m_cs_callback(m_782x[0], m_782x[1], m_782x[2], m_782x[3], m_782x[4]);
+	// the memory layout (where each CS window starts and how big it is) depends
+	// on the size field only; the wait state / timing fields are reprogrammed
+	// by games while running (e.g. the boot code changes the system clock and
+	// read-modify-writes the wait states) so only rebuild the CS mapping when
+	// a size field actually changed, otherwise the handlers would be dropped
+	// and re-installed for nothing
+	bool layout_changed = false;
+	for (int i = 0; i < 5; i++)
+	{
+		if ((m_782x[i] & 0xff00) != m_782x_size[i])
+			layout_changed = true;
+	}
 
+	if (layout_changed)
+	{
+		for (int i = 0; i < 5; i++)
+			m_782x_size[i] = m_782x[i] & 0xff00;
+
+		m_cs_callback(m_782x[0], m_782x[1], m_782x[2], m_782x[3], m_782x[4]);
+	}
 }
 
 void generalplus_gpl162xx_base_device::device_post_load()
 {
+	for (int i = 0; i < 5; i++)
+		m_782x_size[i] = 0xffff;
+
 	m_cs_callback(m_782x[0], m_782x[1], m_782x[2], m_782x[3], m_782x[4]);
+
+	for (int i = 0; i < 5; i++)
+		m_782x_size[i] = m_782x[i] & 0xff00;
 }
 
 void generalplus_gpl162xx_base_device::mcs0_page_w(u16 data) { LOGMASKED(LOG_GPL162XX, "%s:generalplus_gpl162xx_base_device::mcs0_page_w %04x\n", machine().describe_context(), data); m_7835 = data; }
@@ -2706,7 +2747,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	map(0x007804, 0x007804).rw(FUNC(generalplus_gpl162xx_base_device::clk_ctrl0_r), FUNC(generalplus_gpl162xx_base_device::clk_ctrl0_w));
 
 	map(0x007806, 0x007806).rw(FUNC(generalplus_gpl162xx_base_device::watchdog_flags_r), FUNC(generalplus_gpl162xx_base_device::watchdog_flags_w));
-	map(0x007807, 0x007807).w(FUNC(generalplus_gpl162xx_base_device::clock_ctrl_w));
+	map(0x007807, 0x007807).rw(FUNC(generalplus_gpl162xx_base_device::clock_ctrl_r), FUNC(generalplus_gpl162xx_base_device::clock_ctrl_w));
 	// 7808
 
 	map(0x00780a, 0x00780a).rw(FUNC(generalplus_gpl162xx_base_device::watchdog_ctrl_r), FUNC(generalplus_gpl162xx_base_device::watchdog_ctrl_w));
@@ -2719,7 +2760,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 
 	map(0x007816, 0x007816).w(FUNC(generalplus_gpl162xx_base_device::unkarea_7816_w)); // undocumented, check what writes it
 
-	map(0x007817, 0x007817).w(FUNC(generalplus_gpl162xx_base_device::pllchange_w));
+	map(0x007817, 0x007817).rw(FUNC(generalplus_gpl162xx_base_device::pllchange_r), FUNC(generalplus_gpl162xx_base_device::pllchange_w));
 	map(0x007818, 0x007818).rw(FUNC(generalplus_gpl162xx_base_device::pllclkwait_r), FUNC(generalplus_gpl162xx_base_device::pllclkwait_w)); // 7818 - PLLCLKWait
 	map(0x007819, 0x007819).rw(FUNC(generalplus_gpl162xx_base_device::cache_ctrl_r), FUNC(generalplus_gpl162xx_base_device::cache_ctrl_w));
 
@@ -2727,7 +2768,7 @@ void generalplus_gpl162xx_base_device::base_internal_map(address_map &map)
 	// 782x region = memory config / control
 	// ######################################################################################################################################################################################
 																										 // wrlshunt                                                               | smartfp
-	map(0x007820, 0x007824).w(FUNC(generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_w)); // 7f8a (7f8a before DMA from ROM to RAM, 008a after DMA from ROM to RAM) | 3f04      7820 Chip Select (CS0) Memory Device Control (P_MC50_Ctrl)
+	map(0x007820, 0x007824).rw(FUNC(generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_r), FUNC(generalplus_gpl162xx_base_device::chipselect_csx_memory_device_control_w)); // 7f8a (7f8a before DMA from ROM to RAM, 008a after DMA from ROM to RAM) | 3f04      7820 Chip Select (CS0) Memory Device Control (P_MC50_Ctrl)
 																										 // 7f47                                                                   | 0044      7821 Chip Select (CS1) Memory Device Control (P_MC51_Ctrl)
 																										 // 0047                                                                   | 1f44      7822 Chip Select (CS2) Memory Device Control (P_MC52_Ctrl)
 																										 // 0047                                                                   | 0044      7823 Chip Select (CS3) Memory Device Control (P_MC53_Ctrl)
@@ -3187,6 +3228,9 @@ void generalplus_gpl162xx_base_device::device_reset()
 	m_782x[2] = 0x0000;
 	m_782x[3] = 0x0000;
 	m_782x[4] = 0x0000;
+
+	for (int i = 0; i < 5; i++)
+		m_782x_size[i] = 0xffff;
 
 	m_7835 = 0x0000;
 

@@ -863,6 +863,18 @@ void generalplus_gpac800_game_state::machine_reset()
 
 	m_maincpu->reset(); // reset CPU so vector gets read etc.
 
+	// the CPU device_reset above clears the memory control register model
+	// (0x7820..0x7824), the CS mapping installed a few lines earlier is built
+	// from those registers, so put the values back: a later read-modify-write
+	// of the wait state bits (done by the clock switch code on these chips)
+	// would otherwise rebuild the map from zeroed size fields and cut CS1 down
+	// to 64k words
+	mem.write_word(0x007820, 0x0047);
+	mem.write_word(0x007821, 0xff47);
+	mem.write_word(0x007822, 0x00c7);
+	mem.write_word(0x007823, 0x0047);
+	mem.write_word(0x007824, 0x0047);
+
 	//m_maincpu->set_paldisplaybank_high_hack(0);
 }
 
