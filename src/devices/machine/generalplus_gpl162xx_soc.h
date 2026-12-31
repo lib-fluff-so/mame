@@ -46,6 +46,7 @@ public:
 
 	void set_gpio_pin_model(bool enable = true) { m_gpio_pin_model = enable; }
 	void set_periodic_irq6(bool enable = true) { m_periodic_irq6 = enable; }
+	void set_alt_periodic_irq(bool enable = true) { m_alt_periodic_irq = enable; }
 	void set_timer_interrupts(bool enable = true) { m_timer_interrupts = enable; }
 	template <typename... T> void set_gpio_change_callback(T &&... args) { m_gpio_change_cb.set(std::forward<T>(args)...); }
 	u16 gpio_pins(unsigned port) const;
@@ -437,6 +438,7 @@ private:
 	gpio_change_delegate m_gpio_change_cb;
 	bool m_gpio_pin_model;
 	bool m_periodic_irq6;
+	bool m_alt_periodic_irq;
 	bool m_timer_interrupts;
 	bool m_legacy_irq6_pending;
 	u16 m_gpio_buf[5] = {};

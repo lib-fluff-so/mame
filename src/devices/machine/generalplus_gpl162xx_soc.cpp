@@ -59,6 +59,7 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_gpio_change_cb(*this),
 	m_gpio_pin_model(false),
 	m_periodic_irq6(true),
+	m_alt_periodic_irq(false),
 	m_timer_interrupts(false),
 	m_legacy_irq6_pending(false),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f" }),
@@ -1071,16 +1072,25 @@ void generalplus_gpl162xx_base_device::mint_ctrl_w(u16 data)
 
 void generalplus_gpl162xx_base_device::update_interrupts(int state)
 {
-	// Legacy machines only have the self-asserted 60Hz periodic IRQ6,
-	// acknowledged through irq_vector_cb(); the other interrupt sources are
-	// not routed through this controller there.
+	// Legacy machines only have the self-asserted 60Hz periodic IRQ6 (or IRQ4
+	// on boards wired for the alternate line), acknowledged through
+	// irq_vector_cb(); the other interrupt sources are not routed through this
+	// controller there.
 	if (m_periodic_irq6)
 	{
 		set_state_unsynced(UNSP_IRQ7_LINE, CLEAR_LINE);
-		set_state_unsynced(UNSP_IRQ6_LINE, m_legacy_irq6_pending ? ASSERT_LINE : CLEAR_LINE);
-		set_state_unsynced(UNSP_IRQ4_LINE, CLEAR_LINE);
 		set_state_unsynced(UNSP_IRQ0_LINE, CLEAR_LINE);
 		set_state_unsynced(UNSP_FIQ_LINE, CLEAR_LINE);
+		if (m_alt_periodic_irq)
+		{
+			set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
+			set_state_unsynced(UNSP_IRQ4_LINE, m_legacy_irq6_pending ? ASSERT_LINE : CLEAR_LINE);
+		}
+		else
+		{
+			set_state_unsynced(UNSP_IRQ4_LINE, CLEAR_LINE);
+			set_state_unsynced(UNSP_IRQ6_LINE, m_legacy_irq6_pending ? ASSERT_LINE : CLEAR_LINE);
+		}
 		return;
 	}
 
@@ -3335,14 +3345,19 @@ IRQ_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::irq_vector_cb)
 	//if (irqline == UNSP_IRQ6_LINE)
 	//  set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
 
+	if (m_periodic_irq6)
+	{
+		const int line = m_alt_periodic_irq ? UNSP_IRQ4_LINE : UNSP_IRQ6_LINE;
+		if (irqline == line)
+		{
+			m_legacy_irq6_pending = false;
+			update_interrupts(1);
+		}
+		return 0;
+	}
+
 	if (irqline == UNSP_IRQ4_LINE)
 		set_state_unsynced(UNSP_IRQ4_LINE, CLEAR_LINE);
-
-	if (irqline == UNSP_IRQ6_LINE && m_periodic_irq6)
-	{
-		m_legacy_irq6_pending = false;
-		set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
-	}
 
 	return 0;
 }
