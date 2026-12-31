@@ -234,6 +234,8 @@ void unsp_12_device::execute_exxx_group(uint16_t op)
 		LOGMASKED(LOG_UNSP_MULS, "%s: MUL uu with %04x (unsigned) * %04x (unsigned) (fra:%d) :\n", machine().describe_context(), m_core->m_r[opa], m_core->m_r[opb], m_core->m_fra);
 
 		lres = m_core->m_r[opa] * m_core->m_r[opb];
+		if (m_core->m_fra)
+			lres <<= 1;
 		m_core->m_r[REG_R4] = lres >> 16;
 		m_core->m_r[REG_R3] = (uint16_t)lres;
 
@@ -243,15 +245,10 @@ void unsp_12_device::execute_exxx_group(uint16_t op)
 	}
 	else if (((op & 0xf180) == 0xe080))
 	{
-		// MULS     1 1 1 0*  r r r S*  1 s s s   s r r r    (* = sign bit, fixed here)
-		/*
-		// MULS uu
-		// only valid if S is 1? otherwise falls through to shifter
-
-		print_muls(stream, op);
-		*/
-		LOGMASKED(LOG_UNSP_MULS, "MULS uu or su\n");
-		unimplemented_opcode(op);
+		// MULS uu: MR = [Rd]*[Rs], N
+		const uint16_t rd = (op >> 9) & 7;
+		const uint16_t rs = op & 7;
+		execute_muls(rd, rs, false, false, (op >> 3) & 0xf);
 		return;
 	}
 	else if (((op & 0xf188) == 0xe108))
@@ -339,14 +336,34 @@ void unsp_12_device::execute_exxx_group(uint16_t op)
 		}
 
 		case 0x06:
-			LOGMASKED(LOG_UNSP_SHIFTS, "%s = %s rol %s\n", regs[rd], regs[rd], regs[rs]);
-			unimplemented_opcode(op);
-			return;
-
 		case 0x07:
-			LOGMASKED(LOG_UNSP_SHIFTS, "%s = %s ror %s\n", regs[rd], regs[rd], regs[rs]);
-			unimplemented_opcode(op);
+		{
+			LOGMASKED(LOG_UNSP_SHIFTS, "%s = %s %s %s\n", regs[rd], regs[rd], shift == 0x06 ? "rol" : "ror", regs[rs]);
+			const unsigned n = m_core->m_r[rs] & 0xf;
+			uint16_t x = m_core->m_r[rd];
+			bool c = (m_core->m_r[REG_SR] & UNSP_C) != 0;
+			for (unsigned i = 0; i < n; i++)
+			{
+				if (shift == 0x06)
+				{
+					const bool out = (x & 0x8000) != 0;
+					x = uint16_t((x << 1) | (c ? 1 : 0));
+					c = out;
+				}
+				else
+				{
+					const bool out = (x & 1) != 0;
+					x = uint16_t((x >> 1) | (c ? 0x8000 : 0));
+					c = out;
+				}
+			}
+			m_core->m_r[rd] = x;
+			if (c)
+				m_core->m_r[REG_SR] |= UNSP_C;
+			else
+				m_core->m_r[REG_SR] &= ~UNSP_C;
 			return;
+		}
 		}
 	}
 

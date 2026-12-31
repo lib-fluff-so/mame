@@ -39,22 +39,7 @@ void unsp_device::execute_remaining(const uint16_t op)
 		if (op == 0x9a98) // reti
 		{
 			m_core->m_icount -= 8;
-			if (m_core->m_ine)
-			{
-				set_fr(pop(&m_core->m_r[REG_SP]));
-			}
-
-			m_core->m_r[REG_SR] = pop(&m_core->m_r[REG_SP]);
-			m_core->m_r[REG_PC] = pop(&m_core->m_r[REG_SP]);
-
-			if (m_core->m_fiq)
-			{
-				m_core->m_fiq = 0;
-			}
-			else if (m_core->m_irq)
-			{
-				m_core->m_irq = 0;
-			}
+			reti();
 			return;
 		}
 		else // pop

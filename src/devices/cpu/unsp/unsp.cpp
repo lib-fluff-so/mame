@@ -300,6 +300,11 @@ void unsp_device::device_start()
 	save_item(NAME(m_core->m_divq_bit));
 	save_item(NAME(m_core->m_divq_dividend));
 	save_item(NAME(m_core->m_divq_divisor));
+	save_item(NAME(m_core->m_secbank));
+	save_item(NAME(m_core->m_sb_bank));
+	save_item(NAME(m_core->m_in_brk));
+	save_item(NAME(m_core->m_in_fiq));
+	save_item(NAME(m_core->m_irq_depth));
 
 	set_icountptr(m_core->m_icount);
 }
@@ -348,6 +353,11 @@ void unsp_device::device_reset()
 	m_core->m_irq = 0;
 	m_core->m_sirq = 0;
 	m_core->m_divq_bit = UINT_MAX;
+	m_core->m_sb_bank[0] = m_core->m_sb_bank[1] = m_core->m_sb_bank[2] = 0;
+	m_core->m_in_brk = 0;
+	m_core->m_in_fiq = 0;
+	m_core->m_irq_depth = 0;
+	for (auto &v : m_core->m_secbank) v = 0;
 }
 
 void unsp_20_device::device_reset()
@@ -456,40 +466,64 @@ uint16_t unsp_device::pop(uint32_t *reg)
 	return (uint16_t)read16(*reg);
 }
 
+void unsp_device::enter_interrupt(uint16_t vec, int irq)
+{
+	push(m_core->m_r[REG_PC], &m_core->m_r[REG_SP]);
+	push(m_core->m_r[REG_SR], &m_core->m_r[REG_SP]);
+	if (irq >= 0 && m_core->m_ine)
+	{
+		push(get_fr(), &m_core->m_r[REG_SP]);
+		m_core->m_pri = irq;
+	}
+	m_core->m_r[REG_PC] = read16(vec);
+	m_core->m_r[REG_SR] &= 0xffc0; // CS = 0, preserve flags/DS
+}
+
+void unsp_device::reti()
+{
+	const bool irq_ctx = !m_core->m_in_brk && !m_core->m_in_fiq && m_core->m_irq_depth > 0;
+	sb_save();
+	if (irq_ctx && m_core->m_ine)
+		set_fr(pop(&m_core->m_r[REG_SP]));
+	m_core->m_r[REG_SR] = pop(&m_core->m_r[REG_SP]);
+	m_core->m_r[REG_PC] = pop(&m_core->m_r[REG_SP]);
+	if (m_core->m_in_brk)
+		m_core->m_in_brk = 0;
+	else if (m_core->m_in_fiq)
+		m_core->m_in_fiq = 0;
+	else if (m_core->m_irq_depth > 0)
+		--m_core->m_irq_depth;
+	sb_load();
+}
+
 inline void unsp_device::trigger_fiq()
 {
-	if (!m_core->m_enable_fiq || m_core->m_fiq)
+	if (!m_core->m_enable_fiq || m_core->m_in_fiq || m_core->m_in_brk)
 		return;
 
 	standard_irq_callback(UNSP_FIQ_LINE, m_core->m_r[REG_PC]);
+	sb_save();
+	enter_interrupt(m_vectorbase + 0x06, -1);
+	m_core->m_in_fiq = 1;
 	m_core->m_fiq = 1;
-
-	push(m_core->m_r[REG_PC], &m_core->m_r[REG_SP]);
-	push(m_core->m_r[REG_SR], &m_core->m_r[REG_SP]);
-	m_core->m_r[REG_PC] = read16(m_vectorbase + 0x06);
-	m_core->m_r[REG_SR] = 0;
+	sb_load();
 }
 
 inline void unsp_device::trigger_irq(int line)
 {
-	if ((m_core->m_ine == 0 && m_core->m_irq == 1) || m_core->m_pri <= line || !m_core->m_enable_irq)
+	if (!m_core->m_enable_irq || m_core->m_in_fiq || m_core->m_in_brk)
+		return;
+	if (m_core->m_pri <= line)
+		return;
+	if (m_core->m_irq_depth > 0 && !m_core->m_ine)
 		return;
 
 	standard_irq_callback(UNSP_IRQ0_LINE+line, m_core->m_r[REG_PC]);
+	sb_save();
+	enter_interrupt(m_vectorbase + 0x08 + line, line);
+	++m_core->m_irq_depth;
 	m_core->m_irq = 1;
-
-	push(m_core->m_r[REG_PC], &m_core->m_r[REG_SP]);
-	push(m_core->m_r[REG_SR], &m_core->m_r[REG_SP]);
-	if (m_core->m_ine)
-	{
-		push(get_fr(), &m_core->m_r[REG_SP]);
-	}
-
-	if (m_core->m_ine)
-		m_core->m_pri = line;
-
-	m_core->m_r[REG_PC] = read16(m_vectorbase + 0x08 + line);
-	m_core->m_r[REG_SR] = 0;
+	sb_load();
 }
 
 void unsp_device::check_irqs()
@@ -497,20 +531,24 @@ void unsp_device::check_irqs()
 	if (!m_core->m_sirq)
 		return;
 
-	int highest_irq = -1;
-	for (int i = 0; i <= 8; i++)
+	if ((m_core->m_sirq & (1u << UNSP_FIQ_LINE)) && m_core->m_enable_fiq && !m_core->m_in_fiq && !m_core->m_in_brk)
 	{
-		if (BIT(m_core->m_sirq, i))
-		{
-			highest_irq = i;
-			break;
-		}
-	}
-
-	if (highest_irq == UNSP_FIQ_LINE)
 		trigger_fiq();
-	else
-		trigger_irq(highest_irq - 1);
+		return;
+	}
+	if (!m_core->m_enable_irq || m_core->m_in_fiq || m_core->m_in_brk)
+		return;
+	for (int n = 0; n < 8; n++)
+	{
+		if (!(m_core->m_sirq & (1u << (UNSP_IRQ0_LINE + n))))
+			continue;
+		if (unsigned(n) >= m_core->m_pri)
+			continue;
+		if (m_core->m_irq_depth > 0 && !m_core->m_ine)
+			return;
+		trigger_irq(n);
+		return;
+	}
 }
 
 

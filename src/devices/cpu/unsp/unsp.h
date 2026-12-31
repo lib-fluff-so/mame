@@ -162,6 +162,11 @@ protected:
 		uint32_t m_divq_divisor;
 		uint32_t m_divq_a;
 
+		uint32_t m_sb_bank[3];
+		uint32_t m_in_brk;
+		uint32_t m_in_fiq;
+		uint32_t m_irq_depth;
+
 		uint32_t m_arg0;
 		uint32_t m_arg1;
 		uint32_t m_jmpdest;
@@ -231,7 +236,7 @@ protected:
 	void execute_fxxx_100_group(uint16_t op);
 	virtual void execute_extended_group(uint16_t op);
 	virtual void execute_exxx_group(uint16_t op);
-	void execute_muls_ss(const uint16_t rd, const uint16_t rs, const uint16_t size);
+	void execute_muls(const uint16_t rd, const uint16_t rs, bool sd, bool ss, uint16_t size);
 	void unimplemented_opcode(uint16_t op);
 	void unimplemented_opcode(uint16_t op, uint16_t ximm);
 	void unimplemented_opcode(uint16_t op, uint16_t ximm, uint16_t ximm_2);
@@ -293,6 +298,11 @@ private:
 	inline void trigger_fiq();
 	inline void trigger_irq(int line);
 	void check_irqs();
+	void enter_interrupt(uint16_t vec, int irq);
+	void reti();
+	unsigned sb_mode() const { return m_core->m_in_fiq ? 2 : (m_core->m_irq_depth > 0 ? 1 : 0); }
+	void sb_save() { m_core->m_sb_bank[sb_mode()] = m_core->m_sb; }
+	void sb_load() { m_core->m_sb = m_core->m_sb_bank[sb_mode()]; }
 
 	std::unique_ptr<drcuml_state> m_drcuml;
 	std::unique_ptr<frontend> m_drcfe;
