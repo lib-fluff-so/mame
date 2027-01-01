@@ -453,6 +453,9 @@ void generalplus_gpl951xx_device::device_reset()
 		m_io_attrib[i] = 0;
 	}
 
+	m_dac0->write(0);
+	m_dac1->write(0);
+
 	for (int i = 0; i < 16 * 2; i++)
 		m_spifc_rx_fifo[i] = 0;
 }
