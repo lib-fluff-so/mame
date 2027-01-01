@@ -58,10 +58,14 @@ generalplus_gpl162xx_base_device::generalplus_gpl162xx_base_device(const machine
 	m_cs_callback(*this, DEVICE_SELF, FUNC(generalplus_gpl162xx_base_device::default_cs_callback)),
 	m_gpio_change_cb(*this),
 	m_gpio_pin_model(false),
+	m_periodic_irq6(true),
+	m_timer_interrupts(false),
+	m_legacy_irq6_pending(false),
 	m_timer(*this, { "timer_a", "timer_b", "timer_c", "timer_d", "timer_e", "timer_f" }),
 	m_scheduler(*this, "scheduler"),
 	m_wdog_timer(*this, "wdog_timer"),
 	m_wdog_reset_timer(*this, "wdog_reset_timer"),
+	m_irq6_timer(*this, "irq6_timer"),
 	m_gpl_dma(*this, "gpl_dma"),
 	m_gpl_timebase(*this, "gpl_timebase"),
 	m_disable_timebase_interrupts(false),
@@ -1026,6 +1030,19 @@ void generalplus_gpl162xx_base_device::mint_ctrl_w(u16 data)
 
 void generalplus_gpl162xx_base_device::update_interrupts(int state)
 {
+	// Legacy machines only have the self-asserted 60Hz periodic IRQ6,
+	// acknowledged through irq_vector_cb(); the other interrupt sources are
+	// not routed through this controller there.
+	if (m_periodic_irq6)
+	{
+		set_state_unsynced(UNSP_IRQ7_LINE, CLEAR_LINE);
+		set_state_unsynced(UNSP_IRQ6_LINE, m_legacy_irq6_pending ? ASSERT_LINE : CLEAR_LINE);
+		set_state_unsynced(UNSP_IRQ4_LINE, CLEAR_LINE);
+		set_state_unsynced(UNSP_IRQ0_LINE, CLEAR_LINE);
+		set_state_unsynced(UNSP_FIQ_LINE, CLEAR_LINE);
+		return;
+	}
+
 	if ((m_gpl_timebase->timebase_irq_flag<0>() && !m_disable_timebase_interrupts) || (m_gpl_timebase->timebase_irq_flag<1>() && !m_disable_timebase_interrupts))
 	{
 		set_state_unsynced(UNSP_IRQ7_LINE, ASSERT_LINE);
@@ -1035,7 +1052,7 @@ void generalplus_gpl162xx_base_device::update_interrupts(int state)
 		set_state_unsynced(UNSP_IRQ7_LINE, CLEAR_LINE);
 	}
 
-	if ((m_gpl_timebase->timebase_irq_flag<2>() && !m_disable_timebase_interrupts) || (m_rtc_int_status & 0x0100))
+	if ((m_gpl_timebase->timebase_irq_flag<2>() && !m_disable_timebase_interrupts) || (m_rtc_int_status & 0x0100) || m_legacy_irq6_pending)
 	{
 		set_state_unsynced(UNSP_IRQ6_LINE, ASSERT_LINE);
 	}
@@ -1047,14 +1064,17 @@ void generalplus_gpl162xx_base_device::update_interrupts(int state)
 	// Timers A-D: IF & IE request; P_INT_Priority2 bit 12+t routes to FIQ instead of IRQ4.
 	bool timer_irq4 = false;
 	bool timer_fiq = false;
-	for (int t = 0; t < 4; t++)
+	if (m_timer_interrupts)
 	{
-		if ((m_timer_ctrl[t] & 0xc000) == 0xc000)
+		for (int t = 0; t < 4; t++)
 		{
-			if (m_int_priority_2 & (1 << (12 + t)))
-				timer_fiq = true;
-			else
-				timer_irq4 = true;
+			if ((m_timer_ctrl[t] & 0xc000) == 0xc000)
+			{
+				if (m_int_priority_2 & (1 << (12 + t)))
+					timer_fiq = true;
+				else
+					timer_irq4 = true;
+			}
 		}
 	}
 	set_state_unsynced(UNSP_IRQ4_LINE, timer_irq4 ? ASSERT_LINE : CLEAR_LINE);
@@ -1317,6 +1337,12 @@ TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::scheduler_cb)
 		m_rtc_int_status |= 0x0100;
 		update_interrupts(1);
 	}
+}
+
+TIMER_DEVICE_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::irq6_tick_cb)
+{
+	m_legacy_irq6_pending = true;
+	update_interrupts(1);
 }
 
 
@@ -3107,6 +3133,7 @@ void generalplus_gpl162xx_base_device::device_start()
 	save_item(NAME(m_gpio_attr));
 	save_item(NAME(m_gpio_ext_mask));
 	save_item(NAME(m_gpio_ext_level));
+	save_item(NAME(m_legacy_irq6_pending));
 	save_item(NAME(m_int_status1));
 	save_item(NAME(m_int_priority_1));
 	save_item(NAME(m_int_priority_2));
@@ -3247,6 +3274,12 @@ void generalplus_gpl162xx_base_device::device_reset()
 	m_wdog_timer->adjust(attotime::never);
 	m_wdog_reset_timer->adjust(attotime::never);
 
+	m_legacy_irq6_pending = false;
+	if (m_periodic_irq6)
+		m_irq6_timer->adjust(attotime::from_hz(60), 0, attotime::from_hz(60));
+	else
+		m_irq6_timer->adjust(attotime::never);
+
 	m_spg_video->reset();
 }
 
@@ -3260,6 +3293,12 @@ IRQ_CALLBACK_MEMBER(generalplus_gpl162xx_base_device::irq_vector_cb)
 
 	if (irqline == UNSP_IRQ4_LINE)
 		set_state_unsynced(UNSP_IRQ4_LINE, CLEAR_LINE);
+
+	if (irqline == UNSP_IRQ6_LINE && m_periodic_irq6)
+	{
+		m_legacy_irq6_pending = false;
+		set_state_unsynced(UNSP_IRQ6_LINE, CLEAR_LINE);
+	}
 
 	return 0;
 }
@@ -3380,6 +3419,7 @@ void generalplus_gpl162xx_base_device::device_add_mconfig(machine_config &config
 	TIMER(config, m_scheduler).configure_generic(FUNC(generalplus_gpl162xx_base_device::scheduler_cb));
 	TIMER(config, m_wdog_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::watchdog_timeout_tick));
 	TIMER(config, m_wdog_reset_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::watchdog_reset_tick));
+	TIMER(config, m_irq6_timer).configure_generic(FUNC(generalplus_gpl162xx_base_device::irq6_tick_cb));
 }
 
 void generalplus_gpl16240va_device::device_add_mconfig(machine_config &config)
