@@ -45,6 +45,8 @@ public:
 	auto nand_data_in() { return m_nand_data_in.bind(); }
 
 	void set_gpio_pin_model(bool enable = true) { m_gpio_pin_model = enable; }
+	void set_periodic_irq6(bool enable = true) { m_periodic_irq6 = enable; }
+	void set_timer_interrupts(bool enable = true) { m_timer_interrupts = enable; }
 	template <typename... T> void set_gpio_change_callback(T &&... args) { m_gpio_change_cb.set(std::forward<T>(args)...); }
 	u16 gpio_pins(unsigned port) const;
 	u16 gpio_dir(unsigned port) const { return port < 5 ? m_gpio_dir[port] : 0; }
@@ -143,6 +145,7 @@ private:
 
 	template<int Timer> TIMER_DEVICE_CALLBACK_MEMBER(timer_cb);
 	TIMER_DEVICE_CALLBACK_MEMBER(scheduler_cb);
+	TIMER_DEVICE_CALLBACK_MEMBER(irq6_tick_cb);
 
 	u16 unk_r(offs_t offset);
 	void unk_w(offs_t offset, u16 data);
@@ -420,6 +423,9 @@ private:
 	cs_callback_delegate m_cs_callback;
 	gpio_change_delegate m_gpio_change_cb;
 	bool m_gpio_pin_model;
+	bool m_periodic_irq6;
+	bool m_timer_interrupts;
+	bool m_legacy_irq6_pending;
 	u16 m_gpio_buf[5] = {};
 	u16 m_gpio_dir[5] = {};
 	u16 m_gpio_attr[5] = {};
@@ -430,6 +436,7 @@ private:
 	required_device<timer_device> m_scheduler;
 	required_device<timer_device> m_wdog_timer;
 	required_device<timer_device> m_wdog_reset_timer;
+	required_device<timer_device> m_irq6_timer;
 
 	required_device<gpl_dma_device> m_gpl_dma;
 	required_device<gpl_timebase_device> m_gpl_timebase;
